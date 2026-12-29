@@ -1,6 +1,7 @@
-// Zdjęcia robót zanikowych, etap 2: struktura, rzuty PDF, punkty, zdjęcia i kosz.
+// Zdjęcia robót zanikowych, etap 3: struktura, rzuty PDF, punkty, zdjęcia, kosz, eksport i kopia zapasowa.
 // Dane leżą wyłącznie w IndexedDB tej przeglądarki. Punkty zapisane są jako ułamek szerokości i wysokości arkusza.
-const VER='etap 2, wersja 1';
+import{zipWriter,readZip}from'./zip.js';
+const VER='etap 3, wersja 1';
 const $=q=>document.querySelector(q),E=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 const uid=()=>crypto.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 const n3=n=>String(n).padStart(3,'0'),clean=s=>s.trim().replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,' ').slice(0,60);
@@ -22,10 +23,10 @@ async function safe(fn){try{await fn();return true}catch(e){console.error(e);
 
 /* ---------- stan ---------- */
 let P=null,projects=[],slots={},pts=[],phs=[]; // slots[id]={id,pid,seq,pdf}; pts: punkty (seq = ostatni numer zdjęcia, del = w koszu); phs: opisy zdjęć, oryginały leżą w 'shots'
-let U={pid:null,b:null,k:0,i:null,tab:'str'};
+let U={pid:null,b:null,k:0,i:null,tab:'str',x:{lay:0,cap:true,pdf:true,b:'',k:'',i:''}};
 const keepU=()=>{try{localStorage.setItem('zanikowe-ui',JSON.stringify(U))}catch{}};
 const sid=(b=U.b,k=U.k,i=U.i)=>[P.id,b,k,i].join('|');
-const lab=k=>k===0?P.ground:k>0?'+'+k:String(k);
+const lab=k=>k>0?'+'+k:String(k); // parter to 0
 const floors=b=>Array.from({length:b.up+b.dn},(_,i)=>b.up-1-i);
 const bld=()=>P.buildings.find(b=>b.id===U.b),ins=()=>P.inst.find(i=>i.id===U.i);
 const at=s=>pts.filter(p=>p.slot===s&&!p.del),shotsOf=p=>phs.filter(f=>f.point===p.id&&!f.del).sort((a,b)=>a.no-b.no);
@@ -204,7 +205,7 @@ async function addShots(files,cam){const g=target;mark(null);if(!g||!files.lengt
   for(const f of files){const buf=await f.arrayBuffer(),x=exifTime(buf),now=Date.now(),isNew=!p.no;
     const slot=isNew?{...slots[g.slot],seq:(slots[g.slot].seq||0)+1}:null;
     const np=isNew?{id:uid(),pid:g.pid,slot:g.slot,no:slot.seq,x:p.x,y:p.y,t:now,room:p.room||'',desc:p.desc||'',seq:1}:{...p,seq:(p.seq||0)+1};
-    const ph={id:uid(),pid:g.pid,slot:g.slot,point:np.id,no:np.seq,t:x??(cam?now:f.lastModified||now),src:x?'exif':cam?'aparat':'plik',size:f.size,type:f.type||'image/jpeg',name:f.name};
+    const ph={id:uid(),pid:g.pid,slot:g.slot,point:np.id,no:np.seq,t:x??(cam?now:f.lastModified||now),src:x?'exif':cam?'aparat':'plik',at:now,size:f.size,type:f.type||'image/jpeg',name:f.name};
     const data=new Blob([buf],{type:ph.type});
     if(!await safe(()=>tx(['slots','points','photos','shots'],(a,b,c,d)=>{if(slot)a.put(slot);b.put(np);c.put(ph);d.put({id:ph.id,pid:g.pid,data})},true)))break;
     if(isNew){slots[g.slot]=slot;pts.push(np);if(cur===p)cur=np;p=np}else p.seq=np.seq;
@@ -234,6 +235,140 @@ function place(slot){const[,b,k,i]=slot.split('|'),B=P.buildings.find(x=>x.id===
 const binHtml=()=>{const a=binP(),b=binF();if(!a.length&&!b.length)return'';
   return`<h2>Kosz</h2>${a.map(p=>{const n=phs.filter(f=>f.point===p.id&&!f.del).length;return`<div class="row"><span><b>Punkt ${n3(p.no)}</b>${n?', '+plZ(n):''}<br><small>${E(place(p.slot))}</small></span><button class="b" data-a="backp" data-id="${E(p.id)}">Przywróć</button></div>`}).join('')}${b.map(f=>{const p=pts.find(x=>x.id===f.point);return`<div class="row"><span class="mini">${thumb(f)}<span><b>Zdjęcie ${n3(p.no)}-${f.no}</b><br><small>${E(place(f.slot))}<br>${when(f.t)}</small></span></span><button class="b" data-a="backf" data-id="${E(f.id)}">Przywróć</button></div>`}).join('')}<button class="b r" data-a="empty" style="margin-top:12px">Opróżnij kosz</button>`};
 
+/* ---------- eksport: nazwy i lista plików ---------- */
+const p2=n=>String(n).padStart(2,'0'),day=t=>{const d=new Date(t);return`${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`},stampNow=()=>{const d=new Date;return`${day(d)}_${p2(d.getHours())}${p2(d.getMinutes())}`};
+// Nazwa bezpieczna dla Windows i OneDrive.
+const slug=(s,n=60)=>{const x=String(s||'').trim().replace(/[\\/:*?"<>|#%&{}~\u0000-\u001f]+/g,'-').replace(/[\s-]+/g,'-').slice(0,n).replace(/[.\s-]+$/,'');return/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(x)?'_'+x:x};
+const extOf=f=>({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif'})[f.type]||(f.name||'').match(/\.(\w{2,5})$/)?.[1].toLowerCase()||'jpg';
+const LAY=['Wg instalacji','Wg mieszkania lub pomieszczenia','Wg punktu z opisem'];
+const where=slot=>{const[,b,k,i]=slot.split('|'),B=P.buildings.find(x=>x.id===b),I=P.inst.find(x=>x.id===i);return B&&I?{b:B.n,k:lab(+k),i:I.n}:null};
+const baseName=w=>[slug(P.name,40),slug(w.b,20),w.k,slug(w.i,30)].join('_');
+function shotPath(p,f,w,lay,ext){const d=slug(p.desc),dir=[slug(P.name),slug(w.b),w.k,...(lay===1?[slug(p.room)||'BEZ_POMIESZCZENIA']:lay===2?[slug(w.i),n3(p.no)+(d&&'_'+d)]:[slug(w.i)])];
+  return dir.join('/')+`/${baseName(w)}_${n3(p.no)}-${f.no}_${day(f.t)}${d&&'_'+d}.${ext}`}
+// Pilnuje, żeby dwa pliki nie dostały tej samej nazwy (Windows nie rozróżnia wielkości liter).
+const unique=()=>{const u=new Set;return s=>{let x=s,n=2;while(u.has(x.toLowerCase()))x=s.replace(/(\.\w+)$/,`(${n++})$1`);u.add(x.toLowerCase());return x}};
+const inScope=slot=>{const[,b,k,i]=slot.split('|'),x=U.x;return(!x.b||x.b===b)&&(x.k===''||+x.k===+k)&&(!x.i||x.i===i)&&!!where(slot)};
+function exItems(){const a=pts.filter(p=>!p.del&&inScope(p.slot));
+  return{shots:a.flatMap(p=>shotsOf(p).map(f=>({p,f,w:where(p.slot)}))),plans:U.x.pdf?Object.values(slots).filter(s=>s.pdf&&inScope(s.id)&&at(s.id).length):[]}}
+
+/* ---------- eksport: nadruk i rzuty ---------- */
+let fonts;
+async function stamp(blob,lines){fonts??=Promise.all([400,700].map(w=>document.fonts.load(w+' 40px "Hanken Grotesk"','Ażółć 1'))).catch(()=>{});await fonts;
+  let im;try{im=await createImageBitmap(blob)}catch{return null}
+  const q=Math.min(1,4096/Math.max(im.width,im.height)),W=Math.round(im.width*q),H=Math.round(im.height*q),c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(im,0,0,W,H);im.close();
+  const z=Math.max(11,Math.min(W,H)*.032),pad=z*.8,rows=[],font=b=>g.font=`${b?700:400} ${z}px "Hanken Grotesk",sans-serif`;
+  lines.forEach((t,i)=>{font(!i);let l='';for(const x of t.split(' ')){const n=l?l+' '+x:x;if(l&&g.measureText(n).width>W-2*pad){rows.push([l,!i]);l=x}else l=n}rows.push([l,!i])});
+  const h=rows.length*z*1.36+pad*1.3;g.fillStyle='rgba(17,17,17,.86)';g.fillRect(0,H-h,W,h);g.fillStyle='#ffe600';g.fillRect(0,H-h-z*.24,W,z*.24);g.fillStyle='#fff';g.textBaseline='middle';
+  rows.forEach(([t,b],i)=>{font(b);g.fillText(t,pad,H-h+pad*.65+z*1.36*(i+.5),W-2*pad)});
+  const out=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));c.width=c.height=0;if(!out)throw new Error('za mało pamięci na nadruk opisu');return out}
+const capLines=({p,f,w})=>[`${P.name} · bud. ${w.b} · kond. ${w.k}`,[w.i,`punkt ${n3(p.no)}-${f.no}`,p.room].filter(Boolean).join(' · '),[when(f.t)+(f.src==='plik'?' (data pliku)':''),p.desc].filter(Boolean).join(' · ')];
+// Rysuje punkty w nowym pliku. Współrzędne liczone są od lewego górnego rogu arkusza widzianego na ekranie, także gdy strona jest obrócona.
+async function putMarks(L,d,pg,list){const m=pg.getMediaBox(),c=pg.getCropBox();let x0=Math.max(m.x,c.x),y0=Math.max(m.y,c.y),x1=Math.min(m.x+m.width,c.x+c.width),y1=Math.min(m.y+m.height,c.y+c.height);
+  if(x1<=x0||y1<=y0){x0=m.x;y0=m.y;x1=m.x+m.width;y1=m.y+m.height}
+  const rot=((pg.getRotation().angle%360)+360)%360,side=rot%180!==0,W=side?y1-y0:x1-x0,H=side?x1-x0:y1-y0,uu=pg.node.get(L.PDFName.of('UserUnit'))?.asNumber?.()||1;
+  const M={0:[1,0,0,1,x0,y0],90:[0,1,-1,0,x1,y0],180:[-1,0,0,-1,x1,y1],270:[0,-1,1,0,x0,y1]}[rot]||[1,0,0,1,x0,y0];
+  const r=Math.min(12.5,Math.max(6.5,Math.max(W,H)*uu*.0035))/uu,font=await d.embedFont(L.StandardFonts.HelveticaBold),ink=L.rgb(.067,.067,.067);
+  pg.pushOperators(L.pushGraphicsState(),L.concatTransformationMatrix(...M));
+  for(const p of list){const x=p.x*W,y=(1-p.y)*H,t=String(p.no),z=r*(t.length>2?.88:1.12);pg.drawCircle({x,y,size:r,color:shotsOf(p).length?L.rgb(1,.902,0):L.rgb(1,1,1),borderColor:ink,borderWidth:r*.16});
+    pg.drawText(t,{x:x-font.widthOfTextAtSize(t,z)/2,y:y-z*.36,size:z,font,color:ink})}
+  pg.pushOperators(L.popGraphicsState());return new Blob([await d.save({updateFieldAppearances:false})],{type:'application/pdf'})}
+async function markPdf(buf,no,list){const L=await import('./pdf-lib.js');
+  try{const d=await L.PDFDocument.load(buf.slice(0),{updateMetadata:false,parseSpeed:1500}),i=Math.min(no,d.getPageCount())-1;for(let j=d.getPageCount()-1;j>=0;j--)if(j!==i)d.removePage(j);return{blob:await putMarks(L,d,d.getPage(0),list)}}
+  catch(e){console.warn('rzut jako obraz',e)}
+  // Pliku zabezpieczonego przed edycją nie da się zmienić, więc rzut trafia do nowego PDF jako obraz.
+  const doc=await openPdf(buf.slice(0));try{const page=await doc.getPage(Math.min(no,doc.numPages)),v=page.getViewport({scale:1}),S=Math.min(6000/Math.max(v.width,v.height),Math.sqrt(2e7/(v.width*v.height))),c=document.createElement('canvas');
+    c.width=v.width*S;c.height=v.height*S;await page.render({canvas:c,viewport:page.getViewport({scale:S}),background:'#fff'}).promise;const j=await new Promise(q=>c.toBlob(q,'image/jpeg',.85)),d=await L.PDFDocument.create(),pg=d.addPage([v.width,v.height]);
+    pg.drawImage(await d.embedJpg(await j.arrayBuffer()),{x:0,y:0,width:v.width,height:v.height});return{blob:await putMarks(L,d,pg,list),flat:true}}finally{doc.loadingTask.destroy()}}
+
+/* ---------- długie operacje ---------- */
+const STOP=Symbol('stop'),MB=n=>n<1048576?'poniżej 1 MB':n<1073741824?Math.round(n/1048576)+' MB':(n/1073741824).toFixed(1).replace('.',',')+' GB';
+// Okno z postępem i przyciskiem Anuluj. Zwraca wynik albo null po anulowaniu lub błędzie.
+async function job(title,fn){const d=$('#prog');let stop=false,lock;$('#toast').hidden=true;
+  d.innerHTML=`<h2>${E(title)}</h2><p id="pt" role="status">Przygotowuję…</p><progress id="pb" max="1" value="0" aria-label="Postęp"></progress><p class="mut">Nie zamykaj aplikacji i nie wygaszaj ekranu.</p><button class="b w" id="px">Anuluj</button>`;
+  $('#px').onclick=()=>{stop=true;$('#px').disabled=true};d.oncancel=e=>{e.preventDefault();stop=true};d.onclose=()=>stop=true;d.showModal();
+  try{lock=await navigator.wakeLock?.request('screen')}catch{}
+  try{return await fn(async(t,i,n)=>{if(stop)throw STOP;if($('#pt')){$('#pt').textContent=t;$('#pb').value=n?i/n:0}await new Promise(q=>setTimeout(q))})}
+  catch(e){if(e===STOP)toast('Przerwane.');else{console.error(e);toast(e?.name==='QuotaExceededError'?'Brak miejsca w pamięci telefonu.':'Nie udało się: '+(e?.message||e))}return null}
+  finally{d.onclose=d.oncancel=null;d.close();lock?.release().catch(()=>{})}}
+// Okno końcowe. Plik zapisuje się po dotknięciu przycisku, bo bez dotknięcia Chrome może zablokować pobieranie.
+function finish({title,lines,file,blob,saved}){return new Promise(ok=>{const d=$('#prog');let url;
+  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz plik ZIP</button><button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
+  $('#px').onclick=()=>d.close();if(file)$('#ps').onclick=()=>{url??=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file;document.body.append(a);a.click();a.remove();$('#ps').textContent='Zapisz jeszcze raz';$('#ps').classList.remove('y');$('#px').textContent='Zamknij';
+    if(!$('#pok')){$('#ps').insertAdjacentHTML('beforebegin','<p id="pok" role="status">Chrome zapisuje plik w folderze Pobrane. Zaczekaj na powiadomienie o zakończeniu pobierania.</p>');saved?.()}};
+  d.onclose=()=>{if(d.open)return;d.onclose=null;if(url)setTimeout(()=>URL.revokeObjectURL(url),6e5);ok()};d.showModal()})}
+const missing=l=>l.length?`UWAGA: nie udało się odczytać (${l.length}): ${l.slice(0,5).join(', ')}${l.length>5?' i inne':''}.`:'';
+const dirSink=root=>{const seenDirs=new Map([['',root]]);const dir=async p=>{if(!seenDirs.has(p)){const i=p.lastIndexOf('/');seenDirs.set(p,await(await dir(i<0?'':p.slice(0,i))).getDirectoryHandle(p.slice(i+1),{create:true}))}return seenDirs.get(p)};
+  return{async add(path,data){const i=path.lastIndexOf('/'),w=await(await(await dir(path.slice(0,i))).getFileHandle(path.slice(i+1),{create:true})).createWritable();try{await w.write(data);await w.close()}catch(e){await w.abort().catch(()=>{});throw e}}}};
+
+async function doExport(toDir){const{shots,plans}=exItems(),x={...U.x},n=shots.length+plans.length;if(!n)return;let root=null;
+  if(toDir)try{root=await showDirectoryPicker({id:'zanikowe',mode:'readwrite'})}catch(e){if(e?.name!=='AbortError'){console.error(e);toast('Telefon nie pozwala zapisać w folderze. Użyj przycisku „Zapisz jako ZIP”.')}return}
+  const bad=[],plain=[],flat=[];let ph=0,pl1=0;
+  const blob=await job('Eksport',async step=>{const z=toDir?dirSink(root):zipWriter(),name=unique();let i=0;
+    for(const s of shots){await step(`Zdjęcie ${i+1} z ${shots.length}`,i,n);i++;const o=`punkt ${n3(s.p.no)}-${s.f.no}`;let data,ext=extOf(s.f);
+      try{data=(await get('shots',q=>q.get(s.f.id))).data;await data.slice(0,1).arrayBuffer()}catch(e){console.error(e);bad.push(o);continue}
+      if(x.cap){const c=await stamp(data,capLines(s));if(c){data=c;ext='jpg'}else plain.push(o)}
+      await z.add(name(shotPath(s.p,s.f,s.w,x.lay,ext)),data,s.f.t);ph++}
+    for(const s of plans){const w=where(s.id);await step(`Rzut ${pl1+1} z ${plans.length}: ${w.i}, kond. ${w.k}`,i,n);i++;let m;
+      try{m=await markPdf(await(await get('files',q=>q.get(s.id))).data.arrayBuffer(),s.pdf.page,at(s.id))}catch(e){console.error(e);bad.push('rzut '+baseName(w));continue}
+      if(m.flat)flat.push(baseName(w));await z.add(name([slug(P.name),slug(w.b),w.k,baseName(w)+'_RZUT.pdf'].join('/')),m.blob,Date.now());pl1++}
+    await step('Kończę…',1,1);return toDir?true:z.done()});
+  if(!blob)return;const B=P.buildings.find(b=>b.id===x.b),I=P.inst.find(i=>i.id===x.i);
+  await finish({title:toDir?'Eksport zapisany':'Eksport gotowy',lines:[`${plZ(ph)}, rzuty PDF: ${pl1}.${toDir?` Folder: ${root.name}/${slug(P.name)}.`:''}`,missing(bad),plain.length&&`Bez nadruku, bo telefon nie umie otworzyć tego formatu: ${plain.join(', ')}.`,flat.length&&`Rzut zabezpieczony przed edycją zapisany jako obraz: ${flat.join(', ')}.`],
+    ...(toDir?{}:{blob,file:[slug(P.name,40),B&&slug(B.n,20),x.k!==''&&lab(+x.k),I&&slug(I.n,30),'zdjecia',stampNow()].filter(Boolean).join('_')+'.zip'})})}
+
+/* ---------- kopia zapasowa ---------- */
+const lastCopy=()=>P.copied?`Ostatnia kopia: ${when(P.copied)}.${(n=>n?` Od tego czasu przybyło: ${plZ(n)}.`:'')(phs.filter(f=>!f.del&&(f.at||f.t)>P.copied).length)}`:'Ten projekt nie ma jeszcze kopii zapasowej.';
+async function doBackup(){const bad=[],files=Object.values(slots).filter(s=>s.pdf),n=files.length+phs.length,t=Date.now();
+  const blob=await job('Kopia zapasowa',async step=>{const z=zipWriter(),name=unique(),map={rzuty:{},zdjecia:{},miniatury:{}};let i=0;
+    const one=async(store,id,path,time)=>{let data;try{data=(await get(store,q=>q.get(id))).data;await data.slice(0,1).arrayBuffer()}catch(e){console.error(e);bad.push(path);return null}await z.add(path,data,time);return path};
+    for(const s of files){await step(`Rzut ${++i} z ${files.length}`,i,n);const w=where(s.id);if(w)map.rzuty[s.id]=await one('files',s.id,name(`rzuty/${baseName(w)}.pdf`),s.pdf.added)}
+    let j=0;for(const f of phs){await step(`Zdjęcie ${++j} z ${phs.length}`,++i,n);const p=pts.find(q=>q.id===f.point),w=p&&where(p.slot);if(!w)continue;
+      map.zdjecia[f.id]=await one('shots',f.id,name(shotPath(p,f,w,0,extOf(f)).replace(/^[^/]*/,f.del||p.del?'zdjecia/KOSZ':'zdjecia')),f.t);
+      if(f.thumb&&map.zdjecia[f.id])try{const u=new Blob([await f.thumb.arrayBuffer()]);await z.add(map.miniatury[f.id]=`miniatury/${f.id}.jpg`,u,f.t)}catch(e){delete map.miniatury[f.id];console.warn(e)}}
+    await step('Kończę…',1,1);await z.add('dane.json',JSON.stringify({format:'zanikowe-kopia',v:1,app:VER,t,project:P,slots:Object.values(slots),points:pts,photos:phs.map(({thumb,...f})=>f),map}),t);return z.done()});
+  if(!blob)return;const live=pts.filter(p=>!p.del).reduce((n,p)=>n+shotsOf(p).length,0);
+  await finish({title:'Kopia gotowa',lines:[`${plZ(live)}, ${plPts(pts.filter(p=>!p.del).length)}, rzuty PDF: ${files.length}, a także kosz.`,missing(bad)],blob,file:`${slug(P.name,40)}_kopia_${stampNow()}.zip`,saved:()=>{if(!bad.length){P.copied=t;saveP()}}});draw()}
+const mkMark=v=>{try{v?localStorage.setItem('zanikowe-odtwarzanie',v):localStorage.removeItem('zanikowe-odtwarzanie')}catch{}};
+async function dropPid(pid){for(const s of ALL.slice(1)){const ids=await get(s,o=>o.index('pid').getAllKeys(pid));if(ids.length)await tx([s],o=>{for(const i of ids)o.delete(i)})}}
+// Sprząta po odtwarzaniu przerwanym zamknięciem aplikacji. Dotyczy wyłącznie niedokończonego projektu.
+async function sweep(){let id=null;try{id=localStorage.getItem('zanikowe-odtwarzanie')}catch{}if(!id)return;try{if(!projects.some(p=>p.id===id)){await dropPid(id);toast('Odtwarzanie kopii zostało przerwane. Zacznij je od nowa.')}mkMark(null)}catch(e){console.error(e)}}
+async function doRestore(file){const bad=[];
+  const res=await job('Odtwarzanie z kopii',async step=>{const z=await readZip(file),key=[...z.keys()].filter(k=>k==='dane.json'||k.endsWith('/dane.json')).sort((a,b)=>a.length-b.length)[0];
+    if(!key)throw new Error('w tym pliku nie ma danych projektu. Wybierz plik z „kopia” w nazwie.');
+    const pre=key.slice(0,-9),D=JSON.parse(new TextDecoder().decode(await z.get(key)()));if(D.format!=='zanikowe-kopia'||!D.project?.buildings?.length||!D.project.inst?.length)throw new Error('to nie jest kopia z tej aplikacji.');if(D.v>1)throw new Error('kopia pochodzi z nowszej wersji aplikacji.');
+    const q=await navigator.storage?.estimate?.().catch(()=>null);if(q&&q.quota-q.usage<file.size*1.05)throw new Error(`za mało miejsca, potrzeba ${MB(file.size)}.`);
+    const pid=uid(),src=D.project,sl=s=>[pid,...String(s).split('|').slice(1)].join('|'),read=async path=>{const f=path&&z.get(pre+path);if(!f)throw new Error('brak w kopii: '+path);return f()};
+    let nm=clean(src.name)||'Projekt';for(let i=1,b=nm;projects.some(p=>p.name.toLowerCase()===nm.toLowerCase());i++)nm=`${b.slice(0,48)} (kopia${i>1?' '+i:''})`;
+    const proj={id:pid,name:nm,t:Date.now(),copied:+D.t||undefined,buildings:src.buildings.map(b=>({id:String(b.id),n:String(b.n),up:+b.up||1,dn:+b.dn||0})),inst:src.inst.map(i=>({id:String(i.id),n:String(i.n)}))};
+    const pid2=new Map(D.points.map(p=>[p.id,uid()])),n=D.photos.length+D.slots.length;let i=0,np=0,nr=0;mkMark(pid);
+    try{const recs=[];for(const s of D.slots){await step('Rzuty…',i++,n);const r={id:sl(s.id),pid,seq:+s.seq||0,pdf:s.pdf?{...s.pdf,page:+s.pdf.page||1,pages:+s.pdf.pages||1,size:+s.pdf.size||0}:null};
+        if(s.pdf){let u=null;try{u=await read(D.map.rzuty[s.id])}catch(e){console.error(e);bad.push('rzut '+s.pdf.name);r.pdf=null}if(u){await tx(['files'],o=>{o.put({id:r.id,pid,data:new Blob([u],{type:'application/pdf'})})});nr++}}recs.push(r)}
+      for(const f of D.photos){await step(`Zdjęcie ${np+1} z ${D.photos.length}`,i++,n);const pt=pid2.get(f.point);if(!pt)continue;let u;try{u=await read(D.map.zdjecia[f.id])}catch(e){console.error(e);bad.push(`zdjęcie ${f.no}, ${where2(D,f.slot)}`);continue}
+        const id=uid(),type=String(f.type||'image/jpeg'),data=new Blob([u],{type}),rec={...f,id,pid,slot:sl(f.slot),point:pt,no:+f.no,t:+f.t,size:u.length,type};
+        try{rec.thumb=D.map.miniatury[f.id]?new Blob([await read(D.map.miniatury[f.id])],{type:'image/jpeg'}):await makeThumb(data)}catch(e){try{rec.thumb=await makeThumb(data)}catch{}}
+        await tx(['photos','shots'],(a,b)=>{a.put(rec);b.put({id,pid,data})});np++}
+      await step('Kończę…',1,1);
+      await tx(['projects','slots','points'],(a,b,c)=>{a.put(proj);for(const r of recs)b.put(r);for(const p of D.points)c.put({...p,id:pid2.get(p.id),pid,slot:sl(p.slot),no:+p.no,x:+p.x,y:+p.y,seq:+p.seq||0})},true);mkMark(null)
+    }catch(e){try{await dropPid(pid);mkMark(null)}catch(x){console.error(x)}throw e}
+    return{proj,np,nr,pp:D.points.length}});
+  if(!res)return;projects.push(res.proj);navigator.storage?.persist?.().catch(()=>{});U.tab='str';await load(res.proj.id);draw();
+  await finish({title:'Projekt odtworzony',lines:[`${res.proj.name}: ${plZ(res.np)}, ${plPts(res.pp)}, rzuty PDF: ${res.nr}. Liczby obejmują kosz.`,missing(bad)]})}
+const where2=(D,s)=>{const[,b,k,i]=String(s).split('|');return`${D.project.buildings.find(x=>x.id===b)?.n}/${k}/${D.project.inst.find(x=>x.id===i)?.n}`};
+$('#zip').onchange=async e=>{const f=e.target.files[0];if(!f||working)return;working=true;try{await doRestore(f)}catch(x){console.error(x);toast('Błąd: '+(x?.message||x))}finally{working=false}};
+
+/* ---------- eksport: ekran ---------- */
+function exHtml(){const x=U.x;if(!P.buildings.some(b=>b.id===x.b))x.b='';if(!P.inst.some(i=>i.id===x.i))x.i='';const ks=[...new Set(P.buildings.filter(b=>!x.b||b.id===x.b).flatMap(floors))].sort((a,b)=>b-a);if(!ks.includes(+x.k))x.k='';
+  const{shots,plans}=exItems(),s=shots[0]||{p:{no:17,desc:'PK12',room:'B.2.1'},f:{no:1,t:Date.now()},w:{b:P.buildings[0].n,k:lab(0),i:P.inst[0].n}},n=shots.length,none=n+plans.length?'':'disabled';
+  const box=(id,on,t,d)=>`<label class="opt"><input type="checkbox" id="${id}" ${on?'checked':''}><span>${t}<small>${d}</small></span></label>`;
+  return`<div class="pad"><h2 style="margin-top:0">Układ folderów</h2>${LAY.map((t,i)=>`<label class="opt"><input type="radio" name="lay" value="${i}" ${x.lay===i?'checked':''}><span>${t}<small>${E(shotPath(s.p,s.f,s.w,i,'jpg').replace(/[^/]*$/,''))}</small></span></label>`).join('')}
+<h2>Zakres</h2><div class="sel one"><select id="xb" aria-label="Budynek">${opt([['','Wszystkie budynki'],...P.buildings.map(b=>[b.id,'Bud. '+b.n])],x.b)}</select><select id="xk" aria-label="Kondygnacja">${opt([['','Wszystkie kondygnacje'],...ks.map(k=>[k,'Kondygnacja '+lab(k)])],x.k)}</select><select id="xi" aria-label="Instalacja">${opt([['','Wszystkie instalacje'],...P.inst.map(i=>[i.id,i.n])],x.i)}</select></div>
+<h2>Zawartość</h2>${box('xcap',x.cap,'Nadruk opisu na zdjęciach','Miejsce, punkt, data i opis. Oryginał w aplikacji zostaje czysty.')}${box('xpdf',x.pdf,'Rzuty PDF z punktami','Żółty punkt ma zdjęcia, biały nie ma. Kopia rzutu, oryginał bez zmian.')}
+<p><b>${plZ(n)}</b>${n?`, ${MB(shots.reduce((q,o)=>q+o.f.size,0))}`:''}${x.pdf?`, rzuty PDF: ${plans.length}`:''}</p>
+<button class="b y w" data-a="exzip" ${none}>Zapisz jako ZIP</button>${'showDirectoryPicker'in window?`<button class="b w" data-a="exdir" ${none} style="margin-top:10px">Zapisz do folderu</button>`:''}
+<h2>Kopia zapasowa</h2><p>Jeden plik ZIP z całym projektem. Przenieś go poza telefon. Projekt odtworzysz z niego na liście projektów.</p><p class="mut">${E(lastCopy())}</p><button class="b w" data-a="backup">Utwórz kopię ZIP</button></div>`}
+function exChange(t){const x=U.x;if(t.name==='lay')x.lay=+t.value;else if(t.id==='xcap')x.cap=t.checked;else if(t.id==='xpdf')x.pdf=t.checked;else if(t.id==='xb')x.b=t.value;else if(t.id==='xk')x.k=t.value;else if(t.id==='xi')x.i=t.value;else return;
+  const id=t.id;draw();keepU();if(id)$('#'+id)?.focus();else $(`[name=lay][value="${x.lay}"]`)?.focus()}
+
 /* ---------- ekrany ---------- */
 const opt=(a,v)=>a.map(([k,t])=>`<option value="${E(k)}" ${String(k)===String(v)?'selected':''}>${E(t)}</option>`).join('');
 function selects(){const mark=(b,k,i)=>slots[sid(b,k,i)]?.pdf?'':' (brak rzutu)';
@@ -241,18 +376,17 @@ function selects(){const mark=(b,k,i)=>slots[sid(b,k,i)]?.pdf?'':' (brak rzutu)'
 function draw(){unview();cur=moving=null;const v=$('#view'),h=$('#hd'),top=v.scrollTop;
   $('#nav').hidden=!P;
   if(!P){closePlan();h.innerHTML=`<div class="bar"><b>Zdjęcia robót zanikowych</b><small>${VER}</small></div>`;
-    v.innerHTML=`<div class="pad"><h1>Projekty</h1><p class="mut">Dane są zapisane tylko w tej przeglądarce. Wyczyszczenie danych Chrome je usuwa.</p><p id="net" style="font-weight:700"></p><p class="mut" id="use"></p>${projects.map(p=>`<div class="row"><button class="t" data-a="openp" data-id="${E(p.id)}">${E(p.name)}</button><small>${plB(p.buildings.length)}</small></div>`).join('')}<button class="b y w" data-a="newp" style="margin-top:18px">Nowy projekt</button></div>`;netState();return}
-  $('#nav').innerHTML=[['str','Struktura'],['plan','Rzut']].map(t=>`<button data-tab="${t[0]}" aria-current="${U.tab===t[0]}">${t[1]}</button>`).join('');
+    v.innerHTML=`<div class="pad"><h1>Projekty</h1><p class="mut">Dane są zapisane tylko w tej przeglądarce. Wyczyszczenie danych Chrome je usuwa.</p><p id="net" style="font-weight:700"></p><p class="mut" id="use"></p>${projects.map(p=>`<div class="row"><button class="t" data-a="openp" data-id="${E(p.id)}">${E(p.name)}</button><small>${plB(p.buildings.length)}</small></div>`).join('')}<button class="b y w" data-a="newp" style="margin-top:18px">Nowy projekt</button><button class="b w" data-a="restore" style="margin-top:10px">Odtwórz z kopii ZIP</button></div>`;netState();return}
+  $('#nav').innerHTML=[['str','Struktura'],['plan','Rzut'],['exp','Eksport']].map(t=>`<button data-tab="${t[0]}" aria-current="${U.tab===t[0]}">${t[1]}</button>`).join('');
   h.innerHTML=`<div class="bar"><button class="t" data-a="projects" aria-label="Lista projektów" style="text-decoration:none">‹ ${E(P.name)}</button>${U.tab==='plan'&&slots[sid()]?.pdf?'<button class="t" data-a="pinfo" style="font-weight:500">O rzucie</button>':''}</div>${U.tab==='plan'?selects():''}`;
   if(U.tab==='plan'){v.style.overflow='hidden';
     if(!slots[sid()]?.pdf){closePlan();v.innerHTML=`<div class="empty"><b>${E(ins().n)}, bud. ${E(bld().n)}, kondygnacja ${E(lab(U.k))}</b><span class="mut">Nie ma tu jeszcze rzutu.</span><button class="b y" data-a="pdf" data-s="${E(sid())}">Podepnij PDF</button></div>`;return}
     v.innerHTML=`<div id="stage"><canvas id="scr"></canvas><div id="dots"></div></div><div id="info" role="status" hidden></div><div class="zoom"><button class="sq" data-a="zi" aria-label="Przybliż">+</button><button class="sq" data-a="zo" aria-label="Oddal">−</button><button class="sq s" data-a="fit">Cały</button></div><div id="sheet"></div>`;
     gestures($('#stage'));openPlan();return}
-  closePlan();v.style.overflow='auto';
+  closePlan();v.style.overflow='auto';if(U.tab==='exp'){v.innerHTML=exHtml();v.scrollTop=top;return}
   const step=(b,q,t)=>`<div class="row" style="border:0;padding:3px 0"><span>${t}</span><button class="sq" data-a="step" data-b="${E(b.id)}" data-q="${q}" data-d="-1" aria-label="${t}: mniej">−</button><span class="num">${b[q]}</span><button class="sq" data-a="step" data-b="${E(b.id)}" data-q="${q}" data-d="1" aria-label="${t}: więcej">+</button></div>`;
   v.innerHTML=`<div class="pad"><h2 style="margin-top:0">Budynki</h2>${P.buildings.map(b=>`<div class="bud"><div class="bar"><button class="t" data-a="renb" data-b="${E(b.id)}">Budynek ${E(b.n)}</button>${P.buildings.length>1?`<button class="b r" data-a="delb" data-b="${E(b.id)}">Usuń</button>`:''}</div>${step(b,'up','Nadziemne (z parterem)')}${step(b,'dn','Podziemne')}<small>${floors(b).reverse().map(k=>E(lab(k))).join(', ')}</small></div>`).join('')}
 <button class="b" data-a="addb">Dodaj budynek</button>
-<div class="row" style="margin-top:14px"><span>Oznaczenie parteru</span><select id="ground" aria-label="Oznaczenie parteru" style="width:130px">${opt([['0','0'],['PARTER','PARTER']],P.ground)}</select></div>
 <h2>Instalacje</h2>${P.inst.map(i=>`<div class="row"><button class="t" data-a="reni" data-i="${E(i.id)}">${E(i.n)}</button>${P.inst.length>1?`<button class="b r" data-a="deli" data-i="${E(i.id)}">Usuń</button>`:''}</div>`).join('')}<button class="b" data-a="addi" style="margin-top:12px">Dodaj instalację</button>
 <h2>Rzuty PDF</h2>${selects()}${P.inst.map(i=>{const s=sid(U.b,U.k,i.id),x=slots[s]?.pdf;return`<div class="row"><span><b>${E(i.n)}</b><br><small style="overflow-wrap:anywhere">${x?E(x.name)+(x.pages>1?`, str. ${x.page}`:'')+' · '+plPts(at(s).length)+', '+plZ(at(s).reduce((n,p)=>n+shotsOf(p).length,0)):'brak rzutu'}</small></span>${x?`<button class="b y" data-a="show" data-i="${E(i.id)}">Otwórz</button>`:''}<button class="b" data-a="pdf" data-s="${E(s)}">${x?'Zmień':'Podepnij'}</button></div>`}).join('')}
 ${binHtml()}<h2>Projekt</h2><div class="two"><button class="b" data-a="renp">Zmień nazwę</button><button class="b r" data-a="delproj">Usuń projekt</button></div></div>`;v.scrollTop=top}
@@ -263,12 +397,12 @@ const mid=f=>{zoom(f,V.W/2,V.H/2);settle()};
 const act={
   undo(){const f=undo;undo=null;$('#toast').hidden=true;f?.()},
   async newp(){const n=await askName('Nazwa projektu','',projects.map(p=>p.name),'Utwórz');if(!n)return;
-    const p={id:uid(),name:n,ground:'0',t:Date.now(),buildings:[{id:uid(),n:'A',up:1,dn:0}],inst:['WOD-KAN','WENTYLACJA','KLIMATYZACJA'].map(x=>({id:uid(),n:x}))};
+    const p={id:uid(),name:n,t:Date.now(),buildings:[{id:uid(),n:'A',up:1,dn:0}],inst:['WOD-KAN','WENTYLACJA','KLIMATYZACJA'].map(x=>({id:uid(),n:x}))};
     if(!await safe(()=>tx(['projects'],o=>{o.put(p)})))return;projects.push(p);U.tab='str';await load(p.id);draw()},
   async openp(e){await load(e.dataset.id);draw()},
   projects(){P=null;U.pid=null;keepU();draw();$('#view').style.overflow='auto';$('#view').scrollTop=0},
   async renp(){const n=await askName('Nazwa projektu',P.name,projects.map(p=>p.name));if(n){P.name=n;await saveP();draw()}},
-  async delproj(){const c=content(()=>true),v=await ask({title:`Usunąć projekt ${P.name}?`,text:whatGone(c),ok:'Usuń projekt',danger:true});if(!v)return;
+  async delproj(){const c=content(()=>true),v=await ask({title:`Usunąć projekt ${P.name}?`,text:whatGone(c)+' '+lastCopy(),ok:'Usuń projekt',danger:true});if(!v)return;
     const id=P.id;if(!await safe(()=>tx(ALL,(...o)=>{o[0].delete(id);purge(c,o)})))return;
     projects=projects.filter(p=>p.id!==id);act.projects()},
   async addb(){const used=P.buildings.map(b=>b.n),d=[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find(x=>!used.includes(x))||'',n=await askName('Oznaczenie budynku',d,[...used],'Dodaj');
@@ -286,6 +420,7 @@ const act={
   close(){cur=null;refresh()},nomove(){moving=null;refresh()},move(){moving=cur;cur=null;refresh()},
   async addp(){const s=sid(),c=cur;if(!c||c.no)return;cur=null;const rec={...slots[s],seq:(slots[s].seq||0)+1},p={id:uid(),pid:P.id,slot:s,no:rec.seq,x:c.x,y:c.y,t:Date.now(),room:c.room||'',desc:c.desc||'',seq:0};
     if(await safe(()=>tx(['slots','points'],(a,b)=>{a.put(rec);b.put(p)}))){slots[s]=rec;pts.push(p);toast(`Punkt ${n3(p.no)} postawiony`)}refresh()},
+  exzip(){return doExport(false)},exdir(){return doExport(true)},backup(){return doBackup()},restore(){const f=$('#zip');f.value='';f.click()},
   cam(){shoot('cam')},gal(){shoot('gal')},
   view(e){return view(phs.find(f=>f.id===e.dataset.id))},unview(){unview()},
   prev(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)-1])},next(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)+1])},
@@ -300,7 +435,7 @@ let working=false;
 document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||b.closest('dialog'))return;
   if(b.dataset.tab){if(U.tab!==b.dataset.tab){U.tab=b.dataset.tab;keepU();$('#view').scrollTop=0;draw()}return}
   const f=act[b.dataset.a];if(!f||working)return;working=true;try{await f(b)}catch(x){console.error(x);toast('Błąd: '+(x?.message||x))}finally{working=false}});
-document.addEventListener('change',async e=>{const t=e.target;if(t.id==='sb')U.b=t.value;else if(t.id==='sk')U.k=+t.value;else if(t.id==='si')U.i=t.value;else if(t.id==='ground'){P.ground=t.value;await saveP();return draw()}else return;fixU();draw()});
+document.addEventListener('change',async e=>{const t=e.target;if(t.id==='sb')U.b=t.value;else if(t.id==='sk')U.k=+t.value;else if(t.id==='si')U.i=t.value;else{exChange(t);return}fixU();draw()});
 new ResizeObserver(()=>{if(U.tab!=='plan'||!$('#stage'))return;const w=V.W,h=V.H;size();if(V.w&&(w!==V.W||h!==V.H)){V.x+=(V.W-w)/2;V.y+=(V.H-h)/2;clamp();paintNow();settle()}}).observe($('#view'));
 
 /* ---------- praca bez zasięgu ---------- */
@@ -313,6 +448,6 @@ if(own){const l=document.createElement('link');l.rel='manifest';l.href='manifest
 /* ---------- start ---------- */
 try{await open();projects=(await get('projects',o=>o.getAll())).sort((a,b)=>a.t-b.t);
   try{U={...U,...JSON.parse(localStorage.getItem('zanikowe-ui')||'{}')}}catch{}
-  if(U.pid)await load(U.pid);draw();
+  await sweep();if(U.pid)await load(U.pid);draw();
   if(localStorage.getItem('zanikowe-aparat')){mark(null);toast('Telefon zamknął stronę w czasie robienia zdjęcia. Ostatnie zdjęcie się nie zapisało, zrób je jeszcze raz.')}
 }catch(e){console.error(e);$('#view').innerHTML=`<div class="pad"><h1>Nie można zapisać danych</h1><p>Ta przeglądarka blokuje pamięć strony (${E(e?.message||e)}). Otwórz adres w zwykłej karcie Chrome, nie w trybie incognito.</p></div>`}
