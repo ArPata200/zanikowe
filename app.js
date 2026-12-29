@@ -1,7 +1,8 @@
-// Zdjęcia robót zanikowych, etap 3: struktura, rzuty PDF, punkty, zdjęcia, kosz, eksport i kopia zapasowa.
-// Dane leżą wyłącznie w IndexedDB tej przeglądarki. Punkty zapisane są jako ułamek szerokości i wysokości arkusza.
+// Zdjęcia robót zanikowych, etap 4: struktura, rzuty PDF, punkty, zdjęcia, kosz, eksport, kopia zapasowa i wersja Android.
+// Ten sam kod działa w Chrome i w aplikacji Android (phone=true, różnice w telefon.js). Dane leżą w IndexedDB, a w aplikacji Android także w folderze Pobrane/Zanikowe. Punkty zapisane są jako ułamek szerokości i wysokości arkusza.
 import{zipWriter,readZip}from'./zip.js';
-const VER='etap 3, wersja 2';
+import{phone,saveFile,share,keepOn,openCamera,shotReady,shotFile,shotDone}from'./telefon.js';
+const VER='etap 4, wersja 2';
 const $=q=>document.querySelector(q),E=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 const uid=()=>crypto.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 const n3=n=>String(n).padStart(3,'0'),clean=s=>s.trim().replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,' ').slice(0,60);
@@ -14,8 +15,8 @@ const open=()=>new Promise((ok,no)=>{const r=indexedDB.open('zanikowe',3);
     for(const s of['slots','files','points','cache','photos','shots'])if(!has.contains(s))d.createObjectStore(s,{keyPath:'id'}).createIndex('pid','pid')};
   r.onsuccess=()=>{db=r.result;db.onversionchange=()=>db.close();ok()};r.onerror=()=>no(r.error)});
 // Jedna transakcja na całą zmianę: albo zapisze się wszystko, albo nic.
-const tx=(stores,fn,strict)=>new Promise((ok,no)=>{const t=db.transaction(stores,'readwrite',strict?{durability:'strict'}:{});let out;
-  t.oncomplete=()=>ok(out);t.onerror=t.onabort=()=>no(t.error||new Error('zapis przerwany'));
+const tx=(stores,fn,strict,quiet)=>new Promise((ok,no)=>{const t=db.transaction(stores,'readwrite',strict?{durability:'strict'}:{});let out;
+  t.oncomplete=()=>{ok(out);if(!quiet&&stores.some(s=>s!=='cache'&&s!=='files'&&s!=='shots'))touch()};t.onerror=t.onabort=()=>no(t.error||new Error('zapis przerwany'));
   out=fn(...stores.map(s=>t.objectStore(s)))});
 const get=(s,f)=>new Promise((ok,no)=>{const r=f(db.transaction(s).objectStore(s));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 async function safe(fn){try{await fn();return true}catch(e){console.error(e);
@@ -33,7 +34,7 @@ const at=s=>pts.filter(p=>p.slot===s&&!p.del),shotsOf=p=>phs.filter(f=>f.point==
 function fixU(){if(!bld())U.b=P.buildings[0].id;if(!ins())U.i=P.inst[0].id;if(!floors(bld()).includes(U.k))U.k=0;keepU()}
 async function load(id){P=projects.find(p=>p.id===id)||null;slots={};pts=[];phs=[];dropUrls();if(!P)return;
   for(const s of await get('slots',o=>o.index('pid').getAll(id)))slots[s.id]=s;
-  pts=await get('points',o=>o.index('pid').getAll(id));phs=await get('photos',o=>o.index('pid').getAll(id));U.pid=id;fixU()}
+  pts=await get('points',o=>o.index('pid').getAll(id));phs=await get('photos',o=>o.index('pid').getAll(id));U.pid=id;fixU();touch()}
 const saveP=()=>safe(()=>tx(['projects'],o=>{o.put(P)}));
 
 /* ---------- komunikaty ---------- */
@@ -55,7 +56,7 @@ const plPts=n=>pl(n,'punkt','punkty','punktów'),plB=n=>pl(n,'budynek','budynki'
 const ALL=['projects','slots','files','points','cache','photos','shots'];
 function content(test){const ok=x=>test(x.split('|')),s=Object.values(slots).filter(x=>ok(x.id));return{ids:s.map(x=>x.id),pdf:s.filter(x=>x.pdf).length,p:pts.filter(p=>ok(p.slot)),f:phs.filter(f=>ok(f.slot))}}
 function purge(c,[,s,f,p,k,ph,sh]){for(const i of c.ids){s.delete(i);f.delete(i);k.delete(i)}for(const x of c.p)p.delete(x.id);for(const x of c.f){ph.delete(x.id);sh.delete(x.id)}}
-const whatGone=c=>`Znikną też podpięte rzuty (${c.pdf}), ${plPts(c.p.length)} i ${plZ(c.f.length)}, razem z koszem. Tego nie da się cofnąć.`;
+const whatGone=c=>`Znikną też podpięte rzuty (${c.pdf}), ${plPts(c.p.length)} i ${plZ(c.f.length)}, razem z koszem. Tego nie da się cofnąć.${stays()}`;
 async function wipe(c,change){const before=structuredClone(P);change();
   const ok=await safe(()=>tx(ALL,(...o)=>{o[0].put(P);purge(c,o)}));
   if(!ok){Object.assign(P,before);return}for(const i of c.ids)delete slots[i];pts=pts.filter(x=>!c.p.includes(x));phs=phs.filter(x=>!c.f.includes(x));fixU();draw()}
@@ -199,7 +200,8 @@ async function makeThumb(blob){const im=await createImageBitmap(blob,{resizeWidt
 // Znacznik na czas pracy aparatu: telefon może w tym momencie zamknąć stronę.
 const mark=v=>{try{v?localStorage.setItem('zanikowe-aparat',JSON.stringify(v)):localStorage.removeItem('zanikowe-aparat')}catch{}};
 let target=null;
-function shoot(id){target={slot:sid(),pid:P.id,p:cur};if(id==='cam')mark({no:cur.no||0});const i=$('#'+id);i.value='';i.click()}
+function shoot(id){target={slot:sid(),pid:P.id,p:cur};if(id==='cam')mark({no:cur.no||0,slot:target.slot,pid:P.id,p:cur.no?{id:cur.id}:{x:cur.x,y:cur.y,room:cur.room,desc:cur.desc}});
+  if(phone&&id==='cam'){try{openCamera()}catch(e){mark(null);throw e}return}const i=$('#'+id);i.value='';i.click()}
 async function addShots(files,cam){const g=target;mark(null);if(!g||!files.length)return;if(P?.id!==g.pid||!slots[g.slot])return toast('Nie zapisano zdjęcia: rzut został zmieniony.');
   let p=g.p,done=0;
   for(const f of files){const buf=await f.arrayBuffer(),x=exifTime(buf),now=Date.now(),isNew=!p.no;
@@ -212,12 +214,36 @@ async function addShots(files,cam){const g=target;mark(null);if(!g||!files.lengt
     phs.push(ph);done++;
     try{ph.thumb=await makeThumb(data);await tx(['photos'],o=>{o.put(ph)})}catch(e){console.warn('miniatura',e)}}
   if(done){navigator.storage?.persist?.().catch(()=>{});toast(done===1?`Zdjęcie ${n3(p.no)}-${phs.at(-1).no} zapisane`:`Zapisano ${plZ(done)} w punkcie ${n3(p.no)}`)}
-  if(sid()===g.slot&&U.tab==='plan')refresh()}
+  if(sid()===g.slot&&U.tab==='plan')refresh();return done}
+// Aplikacja Android: odbiera zdjęcie z aparatu, także gdy telefon w międzyczasie zamknął aplikację.
+let taking=false;
+async function fromCamera(){if(taking)return;if(!shotReady()){mark(null);return}taking=true;let m=null;try{m=JSON.parse(localStorage.getItem('zanikowe-aparat'))}catch{}
+  try{if(!m?.slot||!projects.some(p=>p.id===m.pid)){shotDone();mark(null);return}
+    const live=target&&target.slot===m.slot&&P?.id===m.pid;
+    if(!live){if(P?.id!==m.pid)await load(m.pid);const[,b,k,i]=m.slot.split('|');U.b=b;U.k=+k;U.i=i;U.tab='plan';fixU();draw();cur=m.p.id?pts.find(p=>p.id===m.p.id):m.p;if(!cur)throw new Error('punkt został usunięty');target={slot:m.slot,pid:m.pid,p:cur}}
+    if(await addShots([await shotFile()],true)){shotDone();mark(null)}else mark(m)
+  }catch(x){console.error(x);toast('Nie udało się zapisać zdjęcia: '+(x?.message||x))}finally{taking=false}}
+if(phone)window.zAparatu=fromCamera;
 $('#cam').onchange=e=>addShots([...e.target.files],true).catch(x=>{console.error(x);toast('Nie udało się zapisać zdjęcia: '+(x?.message||x))});
 $('#gal').onchange=e=>addShots([...e.target.files],false).catch(x=>{console.error(x);toast('Nie udało się zapisać zdjęcia: '+(x?.message||x))});
 $('#cam').oncancel=()=>mark(null);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)paint()});
 
+// Aparat wbudowany w stronę (tylko Chrome): telefon nie przełącza się na inną aplikację, więc nie zamyka strony.
+let stream=null,camTok=0;
+const inCam=()=>!phone&&U.cam&&!!navigator.mediaDevices?.getUserMedia;
+async function openCam(){const o=$('#camv'),k=++camTok;target={slot:sid(),pid:P.id,p:cur};$('#toast').hidden=true;o.hidden=false;if(own)history.pushState({photo:1},'');
+  o.innerHTML='<div class="pic"><video playsinline muted autoplay></video></div><div class="cap" id="cmsg" role="status">Uruchamiam aparat…</div><div class="four cam3"><button data-a="camoff">Zamknij</button><button data-a="camshot" id="cshot" disabled>Zrób zdjęcie</button><button data-a="camlight" id="clight" hidden>Latarka</button></div>';
+  try{const m=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}}});if(k!==camTok){m.getTracks().forEach(t=>t.stop());return}
+    stream=m;const v=o.querySelector('video');v.srcObject=m;await v.play();$('#cshot').disabled=false;$('#clight').hidden=!m.getVideoTracks()[0].getCapabilities?.().torch;$('#cmsg').textContent=cur.no?`Punkt ${n3(cur.no)}`:'Nowy punkt'}
+  catch(e){if(k!==camTok)return;console.error(e);closeCam();toast(e?.name==='NotAllowedError'?'Chrome nie ma zgody na aparat. Zezwól na niego albo wyłącz „Aparat w aplikacji” w zakładce Struktura.':'Aparat w aplikacji nie działa. Wyłącz go w zakładce Struktura. '+(e?.message||''))}}
+function closeCam(back){const o=$('#camv');if(o.hidden)return;camTok++;stream?.getTracks().forEach(t=>t.stop());stream=null;o.hidden=true;o.innerHTML='';if(!back&&own&&history.state?.photo)history.back()}
+async function camShot(){const b=$('#cshot'),v=$('#camv video'),t=stream?.getVideoTracks()[0];if(!t)return;b.disabled=true;$('#cmsg').textContent='Zapisuję…';
+  try{let f=null;if('ImageCapture'in window)try{f=await new ImageCapture(t).takePhoto()}catch(e){console.warn('takePhoto',e)}
+    if(!f){const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);f=await new Promise(q=>c.toBlob(q,'image/jpeg',.92))}
+    if(!f)throw new Error('aparat nie oddał zdjęcia');target={...target,p:cur};const n=await addShots([new File([f],'aparat.jpg',{type:f.type||'image/jpeg',lastModified:Date.now()})],true);
+    if(n){$('#toast').hidden=true;if($('#cmsg'))$('#cmsg').textContent=`Zdjęcie ${n3(cur.no)}-${phs.at(-1).no} zapisane`}}
+  catch(e){console.error(e);if($('#cmsg'))$('#cmsg').textContent='Zdjęcie się nie zapisało: '+(e?.message||e)}finally{if($('#cshot'))$('#cshot').disabled=false}}
 let seen1=null,bigUrl=null;
 async function view(f){const o=$('#photo'),p=pts.find(x=>x.id===f.point),l=shotsOf(p),i=l.indexOf(f);if(!seen1&&own)history.pushState({photo:1},'');seen1=f;$('#toast').hidden=true;
   o.hidden=false;o.innerHTML=`<div class="pic" id="pic"><span>Wczytuję zdjęcie…</span></div><div class="cap"><b>Zdjęcie ${n3(p.no)}-${f.no}</b> ${when(f.t)}${f.src==='plik'?' (data pliku)':''}<br>${E([ins().n,'bud. '+bld().n,'kond. '+lab(U.k),p.room,p.desc].filter(Boolean).join(' · '))}</div>
@@ -226,7 +252,8 @@ async function view(f){const o=$('#photo'),p=pts.find(x=>x.id===f.point),l=shots
     im.onclick=e=>{const b=$('#pic'),z=im.classList.toggle('z'),q=im.getBoundingClientRect();if(z){b.scrollLeft=e.offsetX*3-b.clientWidth/2;b.scrollTop=e.offsetY*3-b.clientHeight/2}};im.src=bigUrl;$('#pic').replaceChildren(im)}
   catch(e){console.error(e);if($('#pic'))$('#pic').textContent='Nie udało się odczytać zdjęcia.'}}
 function unview(back){const o=$('#photo');if(o.hidden)return;o.hidden=true;o.innerHTML='';seen1=null;if(bigUrl){URL.revokeObjectURL(bigUrl);bigUrl=null}if(!back&&own&&history.state?.photo)history.back()}
-addEventListener('popstate',()=>unview(true));
+addEventListener('popstate',()=>{unview(true);closeCam(true)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)closeCam()});
 
 /* ---------- kosz ---------- */
 const setDel=(store,x,v)=>{const n={...x};if(v)n.del=v;else delete n.del;return tx([store],o=>{o.put(n)}).then(()=>{if(v)x.del=v;else delete x.del})};
@@ -250,6 +277,49 @@ const unique=()=>{const u=new Set;return s=>{let x=s,n=2;while(u.has(x.toLowerCa
 const inScope=slot=>{const[,b,k,i]=slot.split('|'),x=U.x;return(!x.b||x.b===b)&&(x.k===''||+x.k===+k)&&(!x.i||x.i===i)&&!!where(slot)};
 function exItems(){const a=pts.filter(p=>!p.del&&inScope(p.slot));
   return{shots:a.flatMap(p=>shotsOf(p).map(f=>({p,f,w:where(p.slot)}))),plans:U.x.pdf?Object.values(slots).filter(s=>s.pdf&&inScope(s.id)&&at(s.id).length):[]}}
+
+/* ---------- aplikacja Android: zapis na bieżąco w folderze telefonu ---------- */
+// Pobrane/Zanikowe/<projekt>/ ma układ kopii ZIP (dane.json, rzuty, zdjecia), więc spakowany folder da się odtworzyć w aplikacji.
+// Pole out to ścieżka zapisanego pliku. Aplikacja nigdy nie usuwa plików z tego folderu.
+// W Chrome folder wskazuje użytkownik (D.h), a przeglądarka może po ponownym otwarciu wymagać potwierdzenia dostępu (D.ok=false).
+const ROOT='Zanikowe/',D={h:null,id:null,ok:false},canDir=()=>own&&'showDirectoryPicker'in window,auto=()=>P&&P.auto!==false&&(phone||D.ok);
+const dirName=()=>phone?'Pobrane/'+ROOT:D.h?D.h.name+'/':'',stays=()=>P?.dir&&dirName()?` Pliki w folderze ${dirName()}${P.dir} zostają w telefonie.`:'';
+async function loadDir(){if(!canDir())return;try{const x=await get('cache',o=>o.get('folder'));if(x?.h){D.h=x.h;D.id=x.fid;D.ok=await x.h.queryPermission({mode:'readwrite'})==='granted'}}catch(e){console.warn('folder',e)}}
+const paused=()=>canDir()&&D.h&&!D.ok&&P?.auto!==false;
+async function pickDir(){let h;try{h=await showDirectoryPicker({id:'zanikowe-stale',mode:'readwrite'})}catch(e){if(e?.name!=='AbortError'){console.error(e);toast('Telefon nie pozwala zapisywać w tym folderze. Wybierz lub utwórz inny, np. Zanikowe w Dokumentach.')}return}
+  const same=D.h&&await h.isSameEntry(D.h).catch(()=>false),fid=same?D.id:uid();if(!await safe(()=>tx(['cache'],o=>{o.put({id:'folder',h,fid})})))return;D.h=h;D.id=fid;D.ok=true;fErr='';if(P.auto===false){P.auto=true;await saveP()}draw();sync()}
+async function resumeDir(){try{D.ok=await D.h.requestPermission({mode:'readwrite'})==='granted'}catch(e){console.error(e)}if(D.ok){fErr='';toast('Zapis w folderze wznowiony.');sync()}else toast('Bez zgody zdjęcia są tylko w aplikacji.');if(U.tab==='exp')draw()}
+// Zapis we wskazanym folderze. Bez nadpisywania istniejących plików, chyba że over.
+async function webSave(path,data,{over}={}){const l=path.slice(ROOT.length).split('/'),n=l.pop();let d=D.h,x=n;for(const q of l)d=await d.getDirectoryHandle(q,{create:true});
+  if(!over)for(let i=1;;i++){try{await d.getFileHandle(x)}catch(e){if(e?.name==='NotFoundError')break;throw e}x=n.replace(/(\.\w+)$/,` (${i})$1`)}
+  const w=await(await d.getFileHandle(x,{create:true})).createWritable();try{await w.write(data);await w.close()}catch(e){await w.abort().catch(()=>{});throw e}return{path:[ROOT.slice(0,-1),...l,x].join('/')}}
+const store=(...a)=>phone?saveFile(...a):webSave(...a);
+// Nowy folder: zapisz w nim wszystko od początku.
+async function newDir(p){if(phone||p.fid===D.id)return;for(const x of[...phs,...Object.values(slots)])delete x.out;p.fid=D.id;p.dir=null;const f=[...phs],s=Object.values(slots);await tx(['projects','photos','slots'],(a,b,c)=>{a.put(p);f.forEach(x=>b.put(x));s.forEach(x=>c.put(x))},false,true)}
+let syncing=false,again=false,fErr='',st;
+function touch(){if(!phone&&!D.ok)return;clearTimeout(st);st=setTimeout(sync,1200)}
+const setOut=(store,id,out)=>tx([store],o=>{o.get(id).onsuccess=e=>{const r=e.target.result;if(r)o.put({...r,out})}},false,true);
+async function sync(){clearTimeout(st);if(!auto())return;if(syncing){again=true;return}syncing=true;const p=P,ok=()=>P===p&&auto();
+  try{do{again=false;await newDir(p);if(!p.dir){p.dir=`${slug(p.name,40)||'PROJEKT'}_${stampNow()}`;await tx(['projects'],o=>{o.put(p)},false,true)}
+      const base=ROOT+p.dir+'/',cut=x=>x?.startsWith(base)?x.slice(base.length):null,put=async(from,id,path)=>(await store(base+path,(await get(from,q=>q.get(id))).data)).path;
+      for(const s of Object.values(slots)){const w=ok()&&s.pdf&&!s.out&&where(s.id);if(!w)continue;const out=await put('files',s.id,`rzuty/${baseName(w)}.pdf`);if(slots[s.id]===s){s.out=out;await setOut('slots',s.id,out)}}
+      for(const f of[...phs]){const q=ok()&&!f.out&&phs.includes(f)&&pts.find(x=>x.id===f.point),w=q&&where(q.slot);if(!w)continue;
+        const out=await put('shots',f.id,shotPath(q,f,w,0,extOf(f)).replace(/^[^/]*/,'zdjecia'));f.out=out;await setOut('photos',f.id,out);folderState()}
+      if(!ok())break;const t=Date.now(),map={rzuty:{},zdjecia:{},miniatury:{}};for(const s of Object.values(slots))if(s.pdf)map.rzuty[s.id]=cut(s.out);for(const f of phs)map.zdjecia[f.id]=cut(f.out);
+      await store(base+'dane.json',dataFile(t,map),{over:true})}while(again);fErr=''}
+  catch(e){console.error(e);if(!phone&&e?.name==='NotAllowedError'){D.ok=false;askResume();return}const m=!phone&&e?.name==='NotFoundError'?'folder został usunięty lub przeniesiony. Wskaż go ponownie w zakładce Eksport.':e?.message||String(e);if(fErr!==m)toast('Dane są w aplikacji, ale nie udało się zapisać ich w folderze telefonu: '+m);fErr=m}
+  finally{syncing=false;folderState();if(P&&P!==p)touch()}}
+const dataFile=(t,map)=>JSON.stringify({format:'zanikowe-kopia',v:1,app:VER,t,project:P,slots:Object.values(slots),points:pts,photos:phs.map(({thumb,...f})=>f),map});
+function folderState(){const e=$('#fst');if(e&&P)e.textContent=!auto()?'Zapis na bieżąco jest wyłączony.':`Zapisane w folderze: ${phs.filter(f=>f.out).length} z ${phs.length} zdjęć (z koszem).${fErr?' Ostatni błąd: '+fErr+'.':''}`}
+const askResume=()=>toast('Zapis zdjęć w folderze telefonu jest wstrzymany.',resumeDir,'Wznów');
+const folderHtml=()=>{if(!phone&&!canDir())return'';const h='<h2>Folder w telefonie</h2>',chg='<button class="b" data-a="pickdir" style="margin-top:10px">Zmień folder</button>';
+  if(!phone&&!D.h)return h+'<p>Aplikacja może od razu zapisywać każde zdjęcie także w folderze telefonu. Utwórz lub wskaż folder, np. Zanikowe w Dokumentach.</p><button class="b w" data-a="pickdir">Wybierz folder</button>';
+  if(!phone&&!D.ok)return h+`<p>Zapis w folderze ${E(D.h.name)} jest wstrzymany, bo Chrome wymaga ponownej zgody.</p><button class="b y w" data-a="resumedir">Wznów zapis</button>${chg}`;
+  return h+`<p style="overflow-wrap:anywhere">${E(dirName()+(P.dir||''))}</p><p class="mut" id="fst"></p><label class="opt"><input type="checkbox" id="xauto" ${auto()?'checked':''}><span>Zapisuj na bieżąco<small>Każde zdjęcie otwartego projektu trafia też do folderu, więc zajmuje w telefonie dwa razy więcej miejsca.</small></span></label>${phone?'':chg}`};
+// Po otwarciu projektu: wznowienie zapisu w folderze albo przypomnienie o kopii ZIP.
+const REMIND=20;
+function remind(){if(!P)return;if(paused())return askResume();if(auto())return;const n=phs.filter(f=>!f.del&&(f.at||f.t)>(P.copied||0)).length;if(n>=REMIND)toast(`Bez kopii zapasowej: ${plZ(n)}.`,()=>doBackup().catch(e=>toast('Błąd: '+(e?.message||e))),'Zrób kopię')}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)sync()});
 
 /* ---------- eksport: nadruk i rzuty ---------- */
 let fonts;
@@ -286,16 +356,21 @@ const STOP=Symbol('stop'),MB=n=>n<1048576?'poniżej 1 MB':n<1073741824?Math.roun
 async function job(title,fn){const d=$('#prog');let stop=false,lock;$('#toast').hidden=true;
   d.innerHTML=`<h2>${E(title)}</h2><p id="pt" role="status">Przygotowuję…</p><progress id="pb" max="1" value="0" aria-label="Postęp"></progress><p class="mut">Nie zamykaj aplikacji i nie wygaszaj ekranu.</p><button class="b w" id="px">Anuluj</button>`;
   $('#px').onclick=()=>{stop=true;$('#px').disabled=true};d.oncancel=e=>{e.preventDefault();stop=true};d.onclose=()=>stop=true;d.showModal();
-  try{lock=await navigator.wakeLock?.request('screen')}catch{}
+  keepOn(true);try{lock=await navigator.wakeLock?.request('screen')}catch{}
   try{return await fn(async(t,i,n)=>{if(stop)throw STOP;if($('#pt')){$('#pt').textContent=t;$('#pb').value=n?i/n:0}await new Promise(q=>setTimeout(q))})}
   catch(e){if(e===STOP)toast('Przerwane.');else{console.error(e);toast(e?.name==='QuotaExceededError'?'Brak miejsca w pamięci telefonu.':'Nie udało się: '+(e?.message||e))}return null}
-  finally{d.onclose=d.oncancel=null;d.close();lock?.release().catch(()=>{})}}
+  finally{keepOn(false);d.onclose=d.oncancel=null;d.close();lock?.release().catch(()=>{})}}
 // Okno końcowe. Plik zapisuje się po dotknięciu przycisku, bo bez dotknięcia Chrome może zablokować pobieranie.
-function finish({title,lines,file,blob,saved}){return new Promise(ok=>{const d=$('#prog');let url;
-  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz w folderze Pobrane</button>${'showSaveFilePicker'in window?'<button class="b w" id="pw" style="margin-top:8px">Wybierz miejsce zapisu</button><p class="mut" style="margin-top:6px">Tu może pojawić się OneDrive, jeśli telefon na to pozwala.</p>':''}<button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
-  $('#px').onclick=()=>d.close();if(file)$('#ps').onclick=()=>{url??=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file;document.body.append(a);a.click();a.remove();$('#ps').textContent='Zapisz jeszcze raz w Pobranych';$('#ps').classList.remove('y');$('#px').textContent='Zamknij';
+function finish({title,lines,file,blob,saved}){return new Promise(ok=>{const d=$('#prog');let url;const zf=!phone&&file&&new File([blob],file,{type:'application/zip'}),canS=zf&&!!navigator.canShare?.({files:[zf]});
+  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz w folderze Pobrane</button>${canS?'<button class="b w" id="psh" style="margin-top:8px">Udostępnij, np. do OneDrive</button>':''}${phone?'<button class="b w" id="pu" style="margin-top:8px" hidden>Udostępnij, np. do OneDrive</button>':'showSaveFilePicker'in window?'<button class="b w" id="pw" style="margin-top:8px">Wybierz miejsce zapisu</button><p class="mut" style="margin-top:6px">Tu może pojawić się OneDrive, jeśli telefon na to pozwala.</p>':''}<button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
+  $('#px').onclick=()=>d.close();
+  if(file&&phone)$('#ps').onclick=async()=>{const all=[$('#ps'),$('#px')];all.forEach(b=>b.disabled=true);d.oncancel=e=>e.preventDefault();keepOn(true);say('Zapisuję… Nie zamykaj aplikacji.');
+    try{const r=await saveFile(ROOT+file,blob,{step:q=>say(`Zapisuję… ${Math.round(q*100)}%. Nie zamykaj aplikacji.`)});say(`Zapisano: Pobrane/${r.path}`);$('#ps').hidden=true;$('#px').textContent='Zamknij';const u=$('#pu');u.hidden=false;u.classList.add('y');u.onclick=()=>{try{share(r.uri)}catch(e){say('Nie udało się udostępnić: '+e.message)}};done1()}
+    catch(e){console.error(e);say('Nie udało się zapisać pliku: '+(e?.message||e))}finally{keepOn(false);all.forEach(b=>b.disabled=false);d.oncancel=null}};
+  else if(file)$('#ps').onclick=()=>{url??=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file;document.body.append(a);a.click();a.remove();$('#ps').textContent='Zapisz jeszcze raz w Pobranych';$('#ps').classList.remove('y');$('#px').textContent='Zamknij';
     say('Chrome zapisuje plik w folderze Pobrane. Zaczekaj na powiadomienie o zakończeniu pobierania.');done1()};
   const say=t=>{if(!$('#pok'))$('#ps').insertAdjacentHTML('beforebegin','<p id="pok" role="status" style="font-weight:700"></p>');$('#pok').textContent=t},done1=()=>{saved?.();saved=null};
+  if(canS)$('#psh').onclick=()=>navigator.share({files:[zf]}).then(()=>{say('Plik przekazany. Sprawdź, czy jest w wybranym miejscu.');done1()},e=>{if(e?.name!=='AbortError')say('Nie udało się udostępnić. Zapisz plik w folderze Pobrane.')});
   // Systemowe okno zapisu. Miejsca, które pokazuje (np. OneDrive), zależą od telefonu i zasad firmy.
   if($('#pw'))$('#pw').onclick=async()=>{const all=['ps','pw','px'].map(i=>$('#'+i));let h;try{h=await showSaveFilePicker({suggestedName:file,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]})}catch(e){if(e?.name!=='AbortError'){console.error(e);say('Telefon nie pozwala wybrać miejsca. Zapisz plik w folderze Pobrane.')}return}
     all.forEach(b=>b.disabled=true);d.oncancel=e=>e.preventDefault();say('Zapisuję… Nie zamykaj aplikacji.');
@@ -309,9 +384,11 @@ const dirSink=root=>{const seenDirs=new Map([['',root]]);const dir=async p=>{if(
   return{async add(path,data){const i=path.lastIndexOf('/'),w=await(await(await dir(path.slice(0,i))).getFileHandle(path.slice(i+1),{create:true})).createWritable();try{await w.write(data);await w.close()}catch(e){await w.abort().catch(()=>{});throw e}}}};
 
 async function doExport(toDir){const{shots,plans}=exItems(),x={...U.x},n=shots.length+plans.length;if(!n)return;let root=null;
-  if(toDir)try{root=await showDirectoryPicker({id:'zanikowe',mode:'readwrite'})}catch(e){if(e?.name!=='AbortError'){console.error(e);toast('Telefon nie pozwala zapisać w folderze. Użyj przycisku „Zapisz jako ZIP”.')}return}
+  const B=P.buildings.find(b=>b.id===x.b),I=P.inst.find(i=>i.id===x.i),label=[slug(P.name,40),B&&slug(B.n,20),x.k!==''&&lab(+x.k),I&&slug(I.n,30),...(shots.length?['zdjecia',['wg-instalacji','wg-pomieszczen','wg-punktow'][x.lay],x.cap?'z-opisem':'bez-opisu']:['rzuty']),stampNow()].filter(Boolean).join('_');
+  if(toDir&&phone)root={name:`Pobrane/${ROOT}Eksport/${label}`,add:(path,data)=>saveFile(`${ROOT}Eksport/${label}/${path}`,data)};
+  else if(toDir)try{root=await showDirectoryPicker({id:'zanikowe',mode:'readwrite'})}catch(e){if(e?.name!=='AbortError'){console.error(e);toast('Telefon nie pozwala zapisać w folderze. Użyj przycisku „Zapisz jako ZIP”.')}return}
   const bad=[],plain=[],flat=[];let ph=0,pl1=0;
-  const blob=await job('Eksport',async step=>{const z=toDir?dirSink(root):zipWriter(),name=unique();let i=0;
+  const blob=await job('Eksport',async step=>{const z=toDir?(phone?root:dirSink(root)):zipWriter(),name=unique();let i=0;
     for(const s of shots){await step(`Zdjęcie ${i+1} z ${shots.length}`,i,n);i++;const o=`punkt ${n3(s.p.no)}-${s.f.no}`;let data,ext=extOf(s.f);
       try{data=(await get('shots',q=>q.get(s.f.id))).data;await data.slice(0,1).arrayBuffer()}catch(e){console.error(e);bad.push(o);continue}
       if(x.cap){const c=await stamp(data,capLines(s));if(c){data=c;ext='jpg'}else plain.push(o)}
@@ -320,9 +397,9 @@ async function doExport(toDir){const{shots,plans}=exItems(),x={...U.x},n=shots.l
       try{m=await markPdf(await(await get('files',q=>q.get(s.id))).data.arrayBuffer(),s.pdf.page,at(s.id))}catch(e){console.error(e);bad.push('rzut '+baseName(w));continue}
       if(m.flat)flat.push(baseName(w));await z.add(name([slug(P.name),slug(w.b),w.k,baseName(w)+'_RZUT.pdf'].join('/')),m.blob,Date.now());pl1++}
     await step('Kończę…',1,1);return toDir?true:z.done()});
-  if(!blob)return;const B=P.buildings.find(b=>b.id===x.b),I=P.inst.find(i=>i.id===x.i);
+  if(!blob)return;
   await finish({title:toDir?'Eksport zapisany':'Eksport gotowy',lines:[`${plZ(ph)}, rzuty PDF: ${pl1}.${toDir?` Folder: ${root.name}/${slug(P.name)}.`:''}`,missing(bad),plain.length&&`Bez nadruku, bo telefon nie umie otworzyć tego formatu: ${plain.join(', ')}.`,flat.length&&`Rzut zabezpieczony przed edycją zapisany jako obraz: ${flat.join(', ')}.`],
-    ...(toDir?{}:{blob,file:[slug(P.name,40),B&&slug(B.n,20),x.k!==''&&lab(+x.k),I&&slug(I.n,30),...(shots.length?['zdjecia',['wg-instalacji','wg-pomieszczen','wg-punktow'][x.lay],x.cap?'z-opisem':'bez-opisu']:['rzuty']),stampNow()].filter(Boolean).join('_')+'.zip'})})}
+    ...(toDir?{}:{blob,file:label+'.zip'})})}
 
 /* ---------- kopia zapasowa ---------- */
 const lastCopy=()=>P.copied?`Ostatnia kopia: ${when(P.copied)}.${(n=>n?` Od tego czasu przybyło: ${plZ(n)}.`:'')(phs.filter(f=>!f.del&&(f.at||f.t)>P.copied).length)}`:'Ten projekt nie ma jeszcze kopii zapasowej.';
@@ -333,7 +410,7 @@ async function doBackup(){const bad=[],files=Object.values(slots).filter(s=>s.pd
     let j=0;for(const f of phs){await step(`Zdjęcie ${++j} z ${phs.length}`,++i,n);const p=pts.find(q=>q.id===f.point),w=p&&where(p.slot);if(!w)continue;
       map.zdjecia[f.id]=await one('shots',f.id,name(shotPath(p,f,w,0,extOf(f)).replace(/^[^/]*/,f.del||p.del?'zdjecia/KOSZ':'zdjecia')),f.t);
       if(f.thumb&&map.zdjecia[f.id])try{const u=new Blob([await f.thumb.arrayBuffer()]);await z.add(map.miniatury[f.id]=`miniatury/${f.id}.jpg`,u,f.t)}catch(e){delete map.miniatury[f.id];console.warn(e)}}
-    await step('Kończę…',1,1);await z.add('dane.json',JSON.stringify({format:'zanikowe-kopia',v:1,app:VER,t,project:P,slots:Object.values(slots),points:pts,photos:phs.map(({thumb,...f})=>f),map}),t);return z.done()});
+    await step('Kończę…',1,1);await z.add('dane.json',dataFile(t,map),t);return z.done()});
   if(!blob)return;const live=pts.filter(p=>!p.del).reduce((n,p)=>n+shotsOf(p).length,0);
   await finish({title:'Kopia gotowa',lines:[`${plZ(live)}, ${plPts(pts.filter(p=>!p.del).length)}, rzuty PDF: ${files.length}, a także kosz.`,missing(bad)],blob,file:`${slug(P.name,40)}_kopia_${stampNow()}.zip`,saved:()=>{if(!bad.length){P.copied=t;saveP()}}});draw()}
 const mkMark=v=>{try{v?localStorage.setItem('zanikowe-odtwarzanie',v):localStorage.removeItem('zanikowe-odtwarzanie')}catch{}};
@@ -352,7 +429,7 @@ async function doRestore(file){const bad=[];
     try{const recs=[];for(const s of D.slots){await step('Rzuty…',i++,n);const r={id:sl(s.id),pid,seq:+s.seq||0,pdf:s.pdf?{...s.pdf,page:+s.pdf.page||1,pages:+s.pdf.pages||1,size:+s.pdf.size||0}:null};
         if(s.pdf){let u=null;try{u=await read(D.map.rzuty[s.id])}catch(e){console.error(e);bad.push('rzut '+s.pdf.name);r.pdf=null}if(u){await tx(['files'],o=>{o.put({id:r.id,pid,data:new Blob([u],{type:'application/pdf'})})});nr++}}recs.push(r)}
       for(const f of D.photos){await step(`Zdjęcie ${np+1} z ${D.photos.length}`,i++,n);const pt=pid2.get(f.point);if(!pt)continue;let u;try{u=await read(D.map.zdjecia[f.id])}catch(e){console.error(e);bad.push(`zdjęcie ${f.no}, ${where2(D,f.slot)}`);continue}
-        const id=uid(),type=String(f.type||'image/jpeg'),data=new Blob([u],{type}),rec={...f,id,pid,slot:sl(f.slot),point:pt,no:+f.no,t:+f.t,size:u.length,type};
+        const id=uid(),type=String(f.type||'image/jpeg'),data=new Blob([u],{type}),rec={...f,out:undefined,id,pid,slot:sl(f.slot),point:pt,no:+f.no,t:+f.t,size:u.length,type};
         try{rec.thumb=D.map.miniatury[f.id]?new Blob([await read(D.map.miniatury[f.id])],{type:'image/jpeg'}):await makeThumb(data)}catch(e){try{rec.thumb=await makeThumb(data)}catch{}}
         await tx(['photos','shots'],(a,b)=>{a.put(rec);b.put({id,pid,data})});np++}
       await step('Kończę…',1,1);
@@ -372,32 +449,32 @@ function exHtml(){const x=U.x;if(!P.buildings.some(b=>b.id===x.b))x.b='';if(!P.i
 <h2>Zakres</h2><div class="sel one"><select id="xb" aria-label="Budynek">${opt([['','Wszystkie budynki'],...P.buildings.map(b=>[b.id,'Bud. '+b.n])],x.b)}</select><select id="xk" aria-label="Kondygnacja">${opt([['','Wszystkie kondygnacje'],...ks.map(k=>[k,'Kondygnacja '+lab(k)])],x.k)}</select><select id="xi" aria-label="Instalacja">${opt([['','Wszystkie instalacje'],...P.inst.map(i=>[i.id,i.n])],x.i)}</select></div>
 <h2>Zawartość</h2>${box('xcap',x.cap,'Nadruk opisu na zdjęciach','Miejsce, punkt, data i opis. Oryginał w aplikacji zostaje czysty.')}${box('xpdf',x.pdf,'Rzuty PDF z punktami','Żółty punkt ma zdjęcia, biały nie ma. Kopia rzutu, oryginał bez zmian.')}
 <p><b>${plZ(n)}</b>${n?`, ${MB(shots.reduce((q,o)=>q+o.f.size,0))}`:''}${x.pdf?`, rzuty PDF: ${plans.length}`:''}</p>
-<button class="b y w" data-a="exzip" ${none}>Zapisz jako ZIP</button>${'showDirectoryPicker'in window?`<button class="b w" data-a="exdir" ${none} style="margin-top:10px">Zapisz do folderu</button>`:''}
-<h2>Kopia zapasowa</h2><p>Jeden plik ZIP z całym projektem. Przenieś go poza telefon. Projekt odtworzysz z niego na liście projektów.</p><p class="mut">${E(lastCopy())}</p><button class="b w" data-a="backup">Utwórz kopię ZIP</button></div>`}
-function exChange(t){const x=U.x;if(t.name==='lay')x.lay=+t.value;else if(t.id==='xcap')x.cap=t.checked;else if(t.id==='xpdf')x.pdf=t.checked;else if(t.id==='xb')x.b=t.value;else if(t.id==='xk')x.k=t.value;else if(t.id==='xi')x.i=t.value;else return;
+<button class="b y w" data-a="exzip" ${none}>Zapisz jako ZIP</button>${phone||'showDirectoryPicker'in window?`<button class="b w" data-a="exdir" ${none} style="margin-top:10px">Zapisz do folderu</button>`:''}
+${folderHtml()}<h2>Kopia zapasowa</h2><p>Jeden plik ZIP z całym projektem. Przenieś go poza telefon. Projekt odtworzysz z niego na liście projektów.</p><p class="mut">${E(lastCopy())}</p><button class="b w" data-a="backup">Utwórz kopię ZIP</button></div>`}
+function exChange(t){const x=U.x;if(t.id==='xcam'){U.cam=t.checked;keepU();return}if(t.id==='xauto'){P.auto=t.checked;saveP().then(folderState);return}if(t.name==='lay')x.lay=+t.value;else if(t.id==='xcap')x.cap=t.checked;else if(t.id==='xpdf')x.pdf=t.checked;else if(t.id==='xb')x.b=t.value;else if(t.id==='xk')x.k=t.value;else if(t.id==='xi')x.i=t.value;else return;
   const id=t.id;draw();keepU();if(id)$('#'+id)?.focus();else $(`[name=lay][value="${x.lay}"]`)?.focus()}
 
 /* ---------- ekrany ---------- */
 const opt=(a,v)=>a.map(([k,t])=>`<option value="${E(k)}" ${String(k)===String(v)?'selected':''}>${E(t)}</option>`).join('');
 function selects(){const mark=(b,k,i)=>slots[sid(b,k,i)]?.pdf?'':' (brak rzutu)';
   return`<div class="sel"><select id="sb" aria-label="Budynek">${opt(P.buildings.map(b=>[b.id,'Bud. '+b.n]),U.b)}</select><select id="sk" aria-label="Kondygnacja">${opt(floors(bld()).map(k=>[k,lab(k)+(U.tab==='plan'?mark(U.b,k,U.i):'')]),U.k)}</select>${U.tab==='plan'?`<select id="si" aria-label="Instalacja">${opt(P.inst.map(i=>[i.id,i.n+mark(U.b,U.k,i.id)]),U.i)}</select>`:''}</div>`}
-function draw(){unview();cur=moving=null;const v=$('#view'),h=$('#hd'),top=v.scrollTop;
+function draw(){unview();closeCam();cur=moving=null;const v=$('#view'),h=$('#hd'),top=v.scrollTop;
   $('#nav').hidden=!P;
   if(!P){closePlan();h.innerHTML=`<div class="bar"><b>Zdjęcia robót zanikowych</b><small>${VER}</small></div>`;
-    v.innerHTML=`<div class="pad"><h1>Projekty</h1><p class="mut">Dane są zapisane tylko w tej przeglądarce. Wyczyszczenie danych Chrome je usuwa.</p><p id="net" style="font-weight:700"></p><p class="mut" id="use"></p>${projects.map(p=>`<div class="row"><button class="t" data-a="openp" data-id="${E(p.id)}">${E(p.name)}</button><small>${plB(p.buildings.length)}</small></div>`).join('')}<button class="b y w" data-a="newp" style="margin-top:18px">Nowy projekt</button><button class="b w" data-a="restore" style="margin-top:10px">Odtwórz z kopii ZIP</button></div>`;netState();return}
+    v.innerHTML=`<div class="pad"><h1>Projekty</h1><p class="mut">${phone?'Dane są zapisane tylko w tej aplikacji i w folderze Pobrane/Zanikowe. Odinstalowanie aplikacji usuwa projekty, a folder zostaje.':'Dane są zapisane tylko w tej przeglądarce. Wyczyszczenie danych Chrome je usuwa.'}</p><p id="net" style="font-weight:700"></p><p class="mut" id="use"></p>${projects.map(p=>`<div class="row"><button class="t" data-a="openp" data-id="${E(p.id)}">${E(p.name)}</button><small>${plB(p.buildings.length)}</small></div>`).join('')}<button class="b y w" data-a="newp" style="margin-top:18px">Nowy projekt</button><button class="b w" data-a="restore" style="margin-top:10px">Odtwórz z kopii ZIP</button></div>`;netState();return}
   $('#nav').innerHTML=[['str','Struktura'],['plan','Rzut'],['exp','Eksport']].map(t=>`<button data-tab="${t[0]}" aria-current="${U.tab===t[0]}">${t[1]}</button>`).join('');
   h.innerHTML=`<div class="bar"><button class="t" data-a="projects" aria-label="Lista projektów" style="text-decoration:none">‹ ${E(P.name)}</button>${U.tab==='plan'&&slots[sid()]?.pdf?'<button class="t" data-a="pinfo" style="font-weight:500">O rzucie</button>':''}</div>${U.tab==='plan'?selects():''}`;
   if(U.tab==='plan'){v.style.overflow='hidden';
     if(!slots[sid()]?.pdf){closePlan();v.innerHTML=`<div class="empty"><b>${E(ins().n)}, bud. ${E(bld().n)}, kondygnacja ${E(lab(U.k))}</b><span class="mut">Nie ma tu jeszcze rzutu.</span><button class="b y" data-a="pdf" data-s="${E(sid())}">Podepnij PDF</button></div>`;return}
     v.innerHTML=`<div id="stage"><canvas id="scr"></canvas><div id="dots"></div></div><div id="info" role="status" hidden></div><div class="zoom"><button class="sq" data-a="zi" aria-label="Przybliż">+</button><button class="sq" data-a="zo" aria-label="Oddal">−</button><button class="sq s" data-a="fit">Cały</button></div><div id="sheet"></div>`;
     gestures($('#stage'));openPlan();return}
-  closePlan();v.style.overflow='auto';if(U.tab==='exp'){v.innerHTML=exHtml();v.scrollTop=top;return}
+  closePlan();v.style.overflow='auto';if(U.tab==='exp'){v.innerHTML=exHtml();folderState();v.scrollTop=top;return}
   const step=(b,q,t)=>`<div class="row" style="border:0;padding:3px 0"><span>${t}</span><button class="sq" data-a="step" data-b="${E(b.id)}" data-q="${q}" data-d="-1" aria-label="${t}: mniej">−</button><span class="num">${b[q]}</span><button class="sq" data-a="step" data-b="${E(b.id)}" data-q="${q}" data-d="1" aria-label="${t}: więcej">+</button></div>`;
   v.innerHTML=`<div class="pad"><h2 style="margin-top:0">Budynki</h2>${P.buildings.map(b=>`<div class="bud"><div class="bar"><button class="t" data-a="renb" data-b="${E(b.id)}">Budynek ${E(b.n)}</button>${P.buildings.length>1?`<button class="b r" data-a="delb" data-b="${E(b.id)}">Usuń</button>`:''}</div>${step(b,'up','Nadziemne (z parterem)')}${step(b,'dn','Podziemne')}<small>${floors(b).reverse().map(k=>E(lab(k))).join(', ')}</small></div>`).join('')}
 <button class="b" data-a="addb">Dodaj budynek</button>
 <h2>Instalacje</h2>${P.inst.map(i=>`<div class="row"><button class="t" data-a="reni" data-i="${E(i.id)}">${E(i.n)}</button>${P.inst.length>1?`<button class="b r" data-a="deli" data-i="${E(i.id)}">Usuń</button>`:''}</div>`).join('')}<button class="b" data-a="addi" style="margin-top:12px">Dodaj instalację</button>
 <h2>Rzuty PDF</h2>${selects()}${P.inst.map(i=>{const s=sid(U.b,U.k,i.id),x=slots[s]?.pdf;return`<div class="row"><span><b>${E(i.n)}</b><br><small style="overflow-wrap:anywhere">${x?E(x.name)+(x.pages>1?`, str. ${x.page}`:'')+' · '+plPts(at(s).length)+', '+plZ(at(s).reduce((n,p)=>n+shotsOf(p).length,0)):'brak rzutu'}</small></span>${x?`<button class="b y" data-a="show" data-i="${E(i.id)}">Otwórz</button>`:''}<button class="b" data-a="pdf" data-s="${E(s)}">${x?'Zmień':'Podepnij'}</button></div>`}).join('')}
-${binHtml()}<h2>Projekt</h2><div class="two"><button class="b" data-a="renp">Zmień nazwę</button><button class="b r" data-a="delproj">Usuń projekt</button></div></div>`;v.scrollTop=top}
+${binHtml()}${!phone&&navigator.mediaDevices?.getUserMedia?`<h2>Aparat</h2><label class="opt"><input type="checkbox" id="xcam" ${U.cam?'checked':''}><span>Aparat w aplikacji<small>Włącz, jeśli telefon zamyka stronę podczas robienia zdjęcia. Jakość zdjęć może być niższa niż ze zwykłego aparatu.</small></span></label>`:''}<h2>Projekt</h2><div class="two"><button class="b" data-a="renp">Zmień nazwę</button><button class="b r" data-a="delproj">Usuń projekt</button></div></div>`;v.scrollTop=top}
 
 /* ---------- akcje ---------- */
 const B=e=>P.buildings.find(b=>b.id===e.dataset.b),I=e=>P.inst.find(i=>i.id===e.dataset.i);
@@ -407,7 +484,7 @@ const act={
   async newp(){const n=await askName('Nazwa projektu','',projects.map(p=>p.name),'Utwórz');if(!n)return;
     const p={id:uid(),name:n,t:Date.now(),buildings:[{id:uid(),n:'A',up:1,dn:0}],inst:['WOD-KAN','WENTYLACJA','KLIMATYZACJA'].map(x=>({id:uid(),n:x}))};
     if(!await safe(()=>tx(['projects'],o=>{o.put(p)})))return;projects.push(p);U.tab='str';await load(p.id);draw()},
-  async openp(e){await load(e.dataset.id);draw()},
+  async openp(e){await load(e.dataset.id);draw();remind()},
   projects(){P=null;U.pid=null;keepU();draw();$('#view').style.overflow='auto';$('#view').scrollTop=0},
   async renp(){const n=await askName('Nazwa projektu',P.name,projects.map(p=>p.name));if(n){P.name=n;await saveP();draw()}},
   async delproj(){const c=content(()=>true),v=await ask({title:`Usunąć projekt ${P.name}?`,text:whatGone(c)+' '+lastCopy(),ok:'Usuń projekt',danger:true});if(!v)return;
@@ -429,13 +506,15 @@ const act={
   async addp(){const s=sid(),c=cur;if(!c||c.no)return;cur=null;const rec={...slots[s],seq:(slots[s].seq||0)+1},p={id:uid(),pid:P.id,slot:s,no:rec.seq,x:c.x,y:c.y,t:Date.now(),room:c.room||'',desc:c.desc||'',seq:0};
     if(await safe(()=>tx(['slots','points'],(a,b)=>{a.put(rec);b.put(p)}))){slots[s]=rec;pts.push(p);toast(`Punkt ${n3(p.no)} postawiony`)}refresh()},
   exzip(){return doExport(false)},exdir(){return doExport(true)},backup(){return doBackup()},restore(){const f=$('#zip');f.value='';f.click()},
-  cam(){shoot('cam')},gal(){shoot('gal')},
+  cam(){return inCam()?openCam():shoot('cam')},camoff(){closeCam()},camshot(){return camShot()},
+  async camlight(){const t=stream?.getVideoTracks()[0],b=$('#clight'),on=b.getAttribute('aria-pressed')!=='true';if(!t)return;await t.applyConstraints({advanced:[{torch:on}]});b.setAttribute('aria-pressed',on)},
+  pickdir(){return pickDir()},resumedir(){return resumeDir()},gal(){shoot('gal')},
   view(e){return view(phs.find(f=>f.id===e.dataset.id))},unview(){unview()},
   prev(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)-1])},next(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)+1])},
   async delf(){const f=seen1,p=pts.find(x=>x.id===f.point);unview();if(await safe(()=>setDel('photos',f,Date.now())))toast(`Zdjęcie ${n3(p.no)}-${f.no} jest w koszu`,()=>safe(()=>setDel('photos',f)).then(refresh));refresh()},
   async backp(e){const p=pts.find(x=>x.id===e.dataset.id);if(await safe(()=>setDel('points',p)))toast(`Punkt ${n3(p.no)} przywrócony`);draw()},
   async backf(e){const f=phs.find(x=>x.id===e.dataset.id);if(await safe(()=>setDel('photos',f)))toast('Zdjęcie przywrócone');draw()},
-  async empty(){const p=binP(),ids=new Set(p.map(x=>x.id)),f=phs.filter(x=>x.del||ids.has(x.point));if(!await ask({title:'Opróżnić kosz?',text:`Zostanie trwale usunięte: ${plPts(p.length)} i ${plZ(f.length)}. Tego nie da się cofnąć.`,ok:'Usuń trwale',danger:true}))return;
+  async empty(){const p=binP(),ids=new Set(p.map(x=>x.id)),f=phs.filter(x=>x.del||ids.has(x.point));if(!await ask({title:'Opróżnić kosz?',text:`Zostanie trwale usunięte: ${plPts(p.length)} i ${plZ(f.length)}. Tego nie da się cofnąć.${stays()}`,ok:'Usuń trwale',danger:true}))return;
     if(await safe(()=>tx(['points','photos','shots'],(a,b,c)=>{for(const x of p)a.delete(x.id);for(const x of f){b.delete(x.id);c.delete(x.id)}}))){pts=pts.filter(x=>!p.includes(x));phs=phs.filter(x=>!f.includes(x))}draw()},
   async delp(){const p=cur;cur=null;if(await safe(()=>setDel('points',p,Date.now())))toast(`Punkt ${n3(p.no)} jest w koszu`,()=>safe(()=>setDel('points',p)).then(refresh));refresh()},
   pinfo(){const x=slots[sid()].pdf,mm=v=>Math.round(v*25.4/72);ask({title:'O rzucie',text:`${x.name}, ${(x.size/1048576).toFixed(1).replace('.',',')} MB, arkusz ${mm(V.w)} × ${mm(V.h)} mm. Otwarcie: ${(V.ms/1000).toFixed(1).replace('.',',')} s, ostatnie wyostrzenie: ${(V.dms/1000).toFixed(1).replace('.',',')} s. Chrome ${navigator.userAgent.match(/Chrome\/(\d+)/)?.[1]||'?'}, ${VER}.`,ok:'Zamknij',single:true})}};
@@ -448,14 +527,18 @@ new ResizeObserver(()=>{if(U.tab!=='plan'||!$('#stage'))return;const w=V.W,h=V.H
 
 /* ---------- praca bez zasięgu ---------- */
 // Działa tylko w wersji pod własnym adresem. W podglądzie Claude strona zawsze wymaga internetu przy otwieraniu.
-let offline=null;const own=self===top&&'serviceWorker'in navigator&&isSecureContext;
-function netState(){navigator.storage?.estimate?.().then(async q=>{const e=$('#use'),keep=await navigator.storage.persisted?.();if(e)e.textContent=`Zajęte: ${(q.usage/1048576).toFixed(0)} MB. ${keep?'Telefon nie usunie danych sam.':'Przy braku miejsca telefon może usunąć dane.'}`}).catch(()=>{});const e=$('#net');if(e)e.textContent=!own?'Ta wersja wymaga internetu przy otwieraniu.':offline===true?'Gotowa do pracy bez zasięgu.':offline===false?'Nie udało się przygotować pracy bez zasięgu. Odśwież stronę przy dobrym internecie.':'Przygotowuję pracę bez zasięgu…'}
+let offline=null;const own=!phone&&self===top&&'serviceWorker'in navigator&&isSecureContext;
+function netState(){navigator.storage?.estimate?.().then(async q=>{const e=$('#use'),keep=await navigator.storage.persisted?.();if(e)e.textContent=`Zajęte: ${(q.usage/1048576).toFixed(0)} MB. ${keep?'Telefon nie usunie danych sam.':'Przy braku miejsca telefon może usunąć dane.'}`}).catch(()=>{});const e=$('#net');if(e)e.textContent=phone?'Działa bez zasięgu i nie ma dostępu do internetu.':!own?'Ta wersja wymaga internetu przy otwieraniu.':offline===true?'Gotowa do pracy bez zasięgu.':offline===false?'Nie udało się przygotować pracy bez zasięgu. Odśwież stronę przy dobrym internecie.':'Przygotowuję pracę bez zasięgu…'}
 if(own){const l=document.createElement('link');l.rel='manifest';l.href='manifest.json';document.head.append(l);
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(g=>{g.addEventListener('updatefound',()=>{const w=g.installing;if(w&&navigator.serviceWorker.controller)w.addEventListener('statechange',()=>{if(w.state==='activated')toast('Jest nowa wersja aplikacji.',()=>location.reload(),'Odśwież')})});return navigator.serviceWorker.ready}).then(()=>offline=true,e=>{console.error(e);offline=!!navigator.serviceWorker.controller}).then(netState)}
+
+// Przycisk Wstecz w aplikacji Android. Zwraca true, gdy coś zamknął.
+if(phone)window.wstecz=()=>{const d=$('#prog').open?$('#prog'):$('#dlg').open?$('#dlg'):null;if(d){if(d.dispatchEvent(new Event('cancel',{cancelable:true})))d.close();return true}
+  if(!$('#photo').hidden){unview();return true}if(moving||cur){moving=cur=null;refresh();return true}return false};
 
 /* ---------- start ---------- */
 try{await open();projects=(await get('projects',o=>o.getAll())).sort((a,b)=>a.t-b.t);
   try{U={...U,...JSON.parse(localStorage.getItem('zanikowe-ui')||'{}')}}catch{}
-  await sweep();if(U.pid)await load(U.pid);draw();
-  if(localStorage.getItem('zanikowe-aparat')){mark(null);toast('Telefon zamknął stronę w czasie robienia zdjęcia. Ostatnie zdjęcie się nie zapisało, zrób je jeszcze raz.')}
+  await loadDir();await sweep();if(U.pid)await load(U.pid);draw();remind();
+  if(phone)await fromCamera();else if(localStorage.getItem('zanikowe-aparat')){mark(null);toast('Telefon zamknął stronę w czasie robienia zdjęcia. Ostatnie zdjęcie się nie zapisało. Możesz użyć aparatu wbudowanego w aplikację.',...(U.cam?[]:[()=>{U.cam=true;keepU();toast('Od teraz zdjęcia robi aparat w aplikacji. Możesz to zmienić w zakładce Struktura.')},'Zmień aparat']))}
 }catch(e){console.error(e);$('#view').innerHTML=`<div class="pad"><h1>Nie można zapisać danych</h1><p>Ta przeglądarka blokuje pamięć strony (${E(e?.message||e)}). Otwórz adres w zwykłej karcie Chrome, nie w trybie incognito.</p></div>`}
