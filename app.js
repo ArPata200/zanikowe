@@ -1,7 +1,7 @@
 // Zdjęcia robót zanikowych, etap 3: struktura, rzuty PDF, punkty, zdjęcia, kosz, eksport i kopia zapasowa.
 // Dane leżą wyłącznie w IndexedDB tej przeglądarki. Punkty zapisane są jako ułamek szerokości i wysokości arkusza.
 import{zipWriter,readZip}from'./zip.js';
-const VER='etap 3, wersja 1';
+const VER='etap 3, wersja 2';
 const $=q=>document.querySelector(q),E=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 const uid=()=>crypto.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 const n3=n=>String(n).padStart(3,'0'),clean=s=>s.trim().replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,' ').slice(0,60);
@@ -236,7 +236,7 @@ const binHtml=()=>{const a=binP(),b=binF();if(!a.length&&!b.length)return'';
   return`<h2>Kosz</h2>${a.map(p=>{const n=phs.filter(f=>f.point===p.id&&!f.del).length;return`<div class="row"><span><b>Punkt ${n3(p.no)}</b>${n?', '+plZ(n):''}<br><small>${E(place(p.slot))}</small></span><button class="b" data-a="backp" data-id="${E(p.id)}">Przywróć</button></div>`}).join('')}${b.map(f=>{const p=pts.find(x=>x.id===f.point);return`<div class="row"><span class="mini">${thumb(f)}<span><b>Zdjęcie ${n3(p.no)}-${f.no}</b><br><small>${E(place(f.slot))}<br>${when(f.t)}</small></span></span><button class="b" data-a="backf" data-id="${E(f.id)}">Przywróć</button></div>`}).join('')}<button class="b r" data-a="empty" style="margin-top:12px">Opróżnij kosz</button>`};
 
 /* ---------- eksport: nazwy i lista plików ---------- */
-const p2=n=>String(n).padStart(2,'0'),day=t=>{const d=new Date(t);return`${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`},stampNow=()=>{const d=new Date;return`${day(d)}_${p2(d.getHours())}${p2(d.getMinutes())}`};
+const p2=n=>String(n).padStart(2,'0'),day=t=>{const d=new Date(t);return`${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`},stampNow=()=>{const d=new Date;return`${day(d)}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`};
 // Nazwa bezpieczna dla Windows i OneDrive.
 const slug=(s,n=60)=>{const x=String(s||'').trim().replace(/[\\/:*?"<>|#%&{}~\u0000-\u001f]+/g,'-').replace(/[\s-]+/g,'-').slice(0,n).replace(/[.\s-]+$/,'');return/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(x)?'_'+x:x};
 const extOf=f=>({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif'})[f.type]||(f.name||'').match(/\.(\w{2,5})$/)?.[1].toLowerCase()||'jpg';
@@ -292,9 +292,17 @@ async function job(title,fn){const d=$('#prog');let stop=false,lock;$('#toast').
   finally{d.onclose=d.oncancel=null;d.close();lock?.release().catch(()=>{})}}
 // Okno końcowe. Plik zapisuje się po dotknięciu przycisku, bo bez dotknięcia Chrome może zablokować pobieranie.
 function finish({title,lines,file,blob,saved}){return new Promise(ok=>{const d=$('#prog');let url;
-  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz plik ZIP</button><button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
-  $('#px').onclick=()=>d.close();if(file)$('#ps').onclick=()=>{url??=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file;document.body.append(a);a.click();a.remove();$('#ps').textContent='Zapisz jeszcze raz';$('#ps').classList.remove('y');$('#px').textContent='Zamknij';
-    if(!$('#pok')){$('#ps').insertAdjacentHTML('beforebegin','<p id="pok" role="status">Chrome zapisuje plik w folderze Pobrane. Zaczekaj na powiadomienie o zakończeniu pobierania.</p>');saved?.()}};
+  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz w folderze Pobrane</button>${'showSaveFilePicker'in window?'<button class="b w" id="pw" style="margin-top:8px">Wybierz miejsce zapisu</button><p class="mut" style="margin-top:6px">Tu może pojawić się OneDrive, jeśli telefon na to pozwala.</p>':''}<button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
+  $('#px').onclick=()=>d.close();if(file)$('#ps').onclick=()=>{url??=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=file;document.body.append(a);a.click();a.remove();$('#ps').textContent='Zapisz jeszcze raz w Pobranych';$('#ps').classList.remove('y');$('#px').textContent='Zamknij';
+    say('Chrome zapisuje plik w folderze Pobrane. Zaczekaj na powiadomienie o zakończeniu pobierania.');done1()};
+  const say=t=>{if(!$('#pok'))$('#ps').insertAdjacentHTML('beforebegin','<p id="pok" role="status" style="font-weight:700"></p>');$('#pok').textContent=t},done1=()=>{saved?.();saved=null};
+  // Systemowe okno zapisu. Miejsca, które pokazuje (np. OneDrive), zależą od telefonu i zasad firmy.
+  if($('#pw'))$('#pw').onclick=async()=>{const all=['ps','pw','px'].map(i=>$('#'+i));let h;try{h=await showSaveFilePicker({suggestedName:file,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]})}catch(e){if(e?.name!=='AbortError'){console.error(e);say('Telefon nie pozwala wybrać miejsca. Zapisz plik w folderze Pobrane.')}return}
+    all.forEach(b=>b.disabled=true);d.oncancel=e=>e.preventDefault();say('Zapisuję… Nie zamykaj aplikacji.');
+    try{const w=await h.createWritable();try{await w.write(blob);await w.close()}catch(e){await w.abort().catch(()=>{});throw e}
+      const n=(await h.getFile()).size;if(n!==blob.size)throw new Error('niepełny plik');say(`Zapisano: ${h.name}. Jeśli to OneDrive, sprawdź w jego aplikacji, czy wysyłanie się zakończyło.`);$('#ps').classList.remove('y');$('#px').textContent='Zamknij';done1()}
+    catch(e){console.error(e);say('Nie udało się zapisać w tym miejscu. Zapisz plik w folderze Pobrane.')}
+    finally{all.forEach(b=>b.disabled=false);d.oncancel=null}};
   d.onclose=()=>{if(d.open)return;d.onclose=null;if(url)setTimeout(()=>URL.revokeObjectURL(url),6e5);ok()};d.showModal()})}
 const missing=l=>l.length?`UWAGA: nie udało się odczytać (${l.length}): ${l.slice(0,5).join(', ')}${l.length>5?' i inne':''}.`:'';
 const dirSink=root=>{const seenDirs=new Map([['',root]]);const dir=async p=>{if(!seenDirs.has(p)){const i=p.lastIndexOf('/');seenDirs.set(p,await(await dir(i<0?'':p.slice(0,i))).getDirectoryHandle(p.slice(i+1),{create:true}))}return seenDirs.get(p)};
@@ -314,7 +322,7 @@ async function doExport(toDir){const{shots,plans}=exItems(),x={...U.x},n=shots.l
     await step('Kończę…',1,1);return toDir?true:z.done()});
   if(!blob)return;const B=P.buildings.find(b=>b.id===x.b),I=P.inst.find(i=>i.id===x.i);
   await finish({title:toDir?'Eksport zapisany':'Eksport gotowy',lines:[`${plZ(ph)}, rzuty PDF: ${pl1}.${toDir?` Folder: ${root.name}/${slug(P.name)}.`:''}`,missing(bad),plain.length&&`Bez nadruku, bo telefon nie umie otworzyć tego formatu: ${plain.join(', ')}.`,flat.length&&`Rzut zabezpieczony przed edycją zapisany jako obraz: ${flat.join(', ')}.`],
-    ...(toDir?{}:{blob,file:[slug(P.name,40),B&&slug(B.n,20),x.k!==''&&lab(+x.k),I&&slug(I.n,30),'zdjecia',stampNow()].filter(Boolean).join('_')+'.zip'})})}
+    ...(toDir?{}:{blob,file:[slug(P.name,40),B&&slug(B.n,20),x.k!==''&&lab(+x.k),I&&slug(I.n,30),...(shots.length?['zdjecia',['wg-instalacji','wg-pomieszczen','wg-punktow'][x.lay],x.cap?'z-opisem':'bez-opisu']:['rzuty']),stampNow()].filter(Boolean).join('_')+'.zip'})})}
 
 /* ---------- kopia zapasowa ---------- */
 const lastCopy=()=>P.copied?`Ostatnia kopia: ${when(P.copied)}.${(n=>n?` Od tego czasu przybyło: ${plZ(n)}.`:'')(phs.filter(f=>!f.del&&(f.at||f.t)>P.copied).length)}`:'Ten projekt nie ma jeszcze kopii zapasowej.';
