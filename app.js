@@ -2,7 +2,7 @@
 // Ten sam kod działa w Chrome i w aplikacji Android (phone=true, różnice w telefon.js). Dane leżą w IndexedDB, a w aplikacji Android także w folderze Pobrane/Zanikowe. Punkty zapisane są jako ułamek szerokości i wysokości arkusza.
 import{zipWriter,readZip}from'./zip.js';
 import{phone,saveFile,share,keepOn,openCamera,shotReady,shotFile,shotDone}from'./telefon.js';
-const VER='etap 4, wersja 2';
+const VER='etap 4, wersja 3';
 const $=q=>document.querySelector(q),E=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 const uid=()=>crypto.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2);
 const n3=n=>String(n).padStart(3,'0'),clean=s=>s.trim().replace(/[\\/:*?"<>|]+/g,'-').replace(/\s+/g,' ').slice(0,60);
@@ -211,7 +211,7 @@ async function addShots(files,cam){const g=target;mark(null);if(!g||!files.lengt
     const data=new Blob([buf],{type:ph.type});
     if(!await safe(()=>tx(['slots','points','photos','shots'],(a,b,c,d)=>{if(slot)a.put(slot);b.put(np);c.put(ph);d.put({id:ph.id,pid:g.pid,data})},true)))break;
     if(isNew){slots[g.slot]=slot;pts.push(np);if(cur===p)cur=np;p=np}else p.seq=np.seq;
-    phs.push(ph);done++;
+    phs.push(ph);done++;if(cam&&U.dl&&canDl())saveAs(data,shotPath(p,ph,where(g.slot),0,extOf(ph)).split('/').pop());
     try{ph.thumb=await makeThumb(data);await tx(['photos'],o=>{o.put(ph)})}catch(e){console.warn('miniatura',e)}}
   if(done){navigator.storage?.persist?.().catch(()=>{});toast(done===1?`Zdjęcie ${n3(p.no)}-${phs.at(-1).no} zapisane`:`Zapisano ${plZ(done)} w punkcie ${n3(p.no)}`)}
   if(sid()===g.slot&&U.tab==='plan')refresh();return done}
@@ -281,44 +281,31 @@ function exItems(){const a=pts.filter(p=>!p.del&&inScope(p.slot));
 /* ---------- aplikacja Android: zapis na bieżąco w folderze telefonu ---------- */
 // Pobrane/Zanikowe/<projekt>/ ma układ kopii ZIP (dane.json, rzuty, zdjecia), więc spakowany folder da się odtworzyć w aplikacji.
 // Pole out to ścieżka zapisanego pliku. Aplikacja nigdy nie usuwa plików z tego folderu.
-// W Chrome folder wskazuje użytkownik (D.h), a przeglądarka może po ponownym otwarciu wymagać potwierdzenia dostępu (D.ok=false).
-const ROOT='Zanikowe/',D={h:null,id:null,ok:false},canDir=()=>own&&'showDirectoryPicker'in window,auto=()=>P&&P.auto!==false&&(phone||D.ok);
-const dirName=()=>phone?'Pobrane/'+ROOT:D.h?D.h.name+'/':'',stays=()=>P?.dir&&dirName()?` Pliki w folderze ${dirName()}${P.dir} zostają w telefonie.`:'';
-async function loadDir(){if(!canDir())return;try{const x=await get('cache',o=>o.get('folder'));if(x?.h){D.h=x.h;D.id=x.fid;D.ok=await x.h.queryPermission({mode:'readwrite'})==='granted'}}catch(e){console.warn('folder',e)}}
-const paused=()=>canDir()&&D.h&&!D.ok&&P?.auto!==false;
-async function pickDir(){let h;try{h=await showDirectoryPicker({id:'zanikowe-stale',mode:'readwrite'})}catch(e){if(e?.name!=='AbortError'){console.error(e);toast('Telefon nie pozwala zapisywać w tym folderze. Wybierz lub utwórz inny, np. Zanikowe w Dokumentach.')}return}
-  const same=D.h&&await h.isSameEntry(D.h).catch(()=>false),fid=same?D.id:uid();if(!await safe(()=>tx(['cache'],o=>{o.put({id:'folder',h,fid})})))return;D.h=h;D.id=fid;D.ok=true;fErr='';if(P.auto===false){P.auto=true;await saveP()}draw();sync()}
-async function resumeDir(){try{D.ok=await D.h.requestPermission({mode:'readwrite'})==='granted'}catch(e){console.error(e)}if(D.ok){fErr='';toast('Zapis w folderze wznowiony.');sync()}else toast('Bez zgody zdjęcia są tylko w aplikacji.');if(U.tab==='exp')draw()}
-// Zapis we wskazanym folderze. Bez nadpisywania istniejących plików, chyba że over.
-async function webSave(path,data,{over}={}){const l=path.slice(ROOT.length).split('/'),n=l.pop();let d=D.h,x=n;for(const q of l)d=await d.getDirectoryHandle(q,{create:true});
-  if(!over)for(let i=1;;i++){try{await d.getFileHandle(x)}catch(e){if(e?.name==='NotFoundError')break;throw e}x=n.replace(/(\.\w+)$/,` (${i})$1`)}
-  const w=await(await d.getFileHandle(x,{create:true})).createWritable();try{await w.write(data);await w.close()}catch(e){await w.abort().catch(()=>{});throw e}return{path:[ROOT.slice(0,-1),...l,x].join('/')}}
-const store=(...a)=>phone?saveFile(...a):webSave(...a);
-// Nowy folder: zapisz w nim wszystko od początku.
-async function newDir(p){if(phone||p.fid===D.id)return;for(const x of[...phs,...Object.values(slots)])delete x.out;p.fid=D.id;p.dir=null;const f=[...phs],s=Object.values(slots);await tx(['projects','photos','slots'],(a,b,c)=>{a.put(p);f.forEach(x=>b.put(x));s.forEach(x=>c.put(x))},false,true)}
+// Tylko w aplikacji Android. Chrome na Androidzie w folderze wskazanym przez showDirectoryPicker zostawiał puste pliki (InvalidStateError),
+// dlatego w Chrome zdjęcia z aparatu można zamiast tego pobierać do folderu Pobrane (U.dl).
+const ROOT='Zanikowe/',auto=()=>phone&&P&&P.auto!==false,stays=()=>phone&&P?.dir?` Pliki w folderze Pobrane/${ROOT}${P.dir} zostają w telefonie.`:'';
+const mobile=/Android|iPhone|iPad/.test(navigator.userAgent),canDl=()=>own&&/Android/.test(navigator.userAgent);
+function saveAs(blob,name){const a=document.createElement('a'),u=URL.createObjectURL(blob);a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),6e5)}
 let syncing=false,again=false,fErr='',st;
-function touch(){if(!phone&&!D.ok)return;clearTimeout(st);st=setTimeout(sync,1200)}
+function touch(){if(!phone)return;clearTimeout(st);st=setTimeout(sync,1200)}
 const setOut=(store,id,out)=>tx([store],o=>{o.get(id).onsuccess=e=>{const r=e.target.result;if(r)o.put({...r,out})}},false,true);
 async function sync(){clearTimeout(st);if(!auto())return;if(syncing){again=true;return}syncing=true;const p=P,ok=()=>P===p&&auto();
-  try{do{again=false;await newDir(p);if(!p.dir){p.dir=`${slug(p.name,40)||'PROJEKT'}_${stampNow()}`;await tx(['projects'],o=>{o.put(p)},false,true)}
-      const base=ROOT+p.dir+'/',cut=x=>x?.startsWith(base)?x.slice(base.length):null,put=async(from,id,path)=>(await store(base+path,(await get(from,q=>q.get(id))).data)).path;
+  try{do{again=false;if(!p.dir){p.dir=`${slug(p.name,40)||'PROJEKT'}_${stampNow()}`;await tx(['projects'],o=>{o.put(p)},false,true)}
+      const base=ROOT+p.dir+'/',cut=x=>x?.startsWith(base)?x.slice(base.length):null,put=async(from,id,path)=>(await saveFile(base+path,(await get(from,q=>q.get(id))).data)).path;
       for(const s of Object.values(slots)){const w=ok()&&s.pdf&&!s.out&&where(s.id);if(!w)continue;const out=await put('files',s.id,`rzuty/${baseName(w)}.pdf`);if(slots[s.id]===s){s.out=out;await setOut('slots',s.id,out)}}
       for(const f of[...phs]){const q=ok()&&!f.out&&phs.includes(f)&&pts.find(x=>x.id===f.point),w=q&&where(q.slot);if(!w)continue;
         const out=await put('shots',f.id,shotPath(q,f,w,0,extOf(f)).replace(/^[^/]*/,'zdjecia'));f.out=out;await setOut('photos',f.id,out);folderState()}
       if(!ok())break;const t=Date.now(),map={rzuty:{},zdjecia:{},miniatury:{}};for(const s of Object.values(slots))if(s.pdf)map.rzuty[s.id]=cut(s.out);for(const f of phs)map.zdjecia[f.id]=cut(f.out);
-      await store(base+'dane.json',dataFile(t,map),{over:true})}while(again);fErr=''}
-  catch(e){console.error(e);if(!phone&&e?.name==='NotAllowedError'){D.ok=false;askResume();return}const m=!phone&&e?.name==='NotFoundError'?'folder został usunięty lub przeniesiony. Wskaż go ponownie w zakładce Eksport.':e?.message||String(e);if(fErr!==m)toast('Dane są w aplikacji, ale nie udało się zapisać ich w folderze telefonu: '+m);fErr=m}
+      await saveFile(base+'dane.json',dataFile(t,map),{over:true})}while(again);fErr=''}
+  catch(e){console.error(e);const m=e?.message||String(e);if(fErr!==m)toast('Dane są w aplikacji, ale nie udało się zapisać ich w folderze telefonu: '+m);fErr=m}
   finally{syncing=false;folderState();if(P&&P!==p)touch()}}
 const dataFile=(t,map)=>JSON.stringify({format:'zanikowe-kopia',v:1,app:VER,t,project:P,slots:Object.values(slots),points:pts,photos:phs.map(({thumb,...f})=>f),map});
 function folderState(){const e=$('#fst');if(e&&P)e.textContent=!auto()?'Zapis na bieżąco jest wyłączony.':`Zapisane w folderze: ${phs.filter(f=>f.out).length} z ${phs.length} zdjęć (z koszem).${fErr?' Ostatni błąd: '+fErr+'.':''}`}
-const askResume=()=>toast('Zapis zdjęć w folderze telefonu jest wstrzymany.',resumeDir,'Wznów');
-const folderHtml=()=>{if(!phone&&!canDir())return'';const h='<h2>Folder w telefonie</h2>',chg='<button class="b" data-a="pickdir" style="margin-top:10px">Zmień folder</button>';
-  if(!phone&&!D.h)return h+'<p>Aplikacja może od razu zapisywać każde zdjęcie także w folderze telefonu. Utwórz lub wskaż folder, np. Zanikowe w Dokumentach.</p><button class="b w" data-a="pickdir">Wybierz folder</button>';
-  if(!phone&&!D.ok)return h+`<p>Zapis w folderze ${E(D.h.name)} jest wstrzymany, bo Chrome wymaga ponownej zgody.</p><button class="b y w" data-a="resumedir">Wznów zapis</button>${chg}`;
-  return h+`<p style="overflow-wrap:anywhere">${E(dirName()+(P.dir||''))}</p><p class="mut" id="fst"></p><label class="opt"><input type="checkbox" id="xauto" ${auto()?'checked':''}><span>Zapisuj na bieżąco<small>Każde zdjęcie otwartego projektu trafia też do folderu, więc zajmuje w telefonie dwa razy więcej miejsca.</small></span></label>${phone?'':chg}`};
-// Po otwarciu projektu: wznowienie zapisu w folderze albo przypomnienie o kopii ZIP.
+const folderHtml=()=>phone?`<h2>Folder w telefonie</h2><p style="overflow-wrap:anywhere">Pobrane/${ROOT}${E(P.dir||'')}</p><p class="mut" id="fst"></p><label class="opt"><input type="checkbox" id="xauto" ${auto()?'checked':''}><span>Zapisuj na bieżąco<small>Każde zdjęcie trafia też do folderu, więc zajmuje w telefonie dwa razy więcej miejsca.</small></span></label>`
+  :canDl()?`<h2>Zdjęcia w Pobranych</h2><label class="opt"><input type="checkbox" id="xdl" ${U.dl?'checked':''}><span>Zapisuj też każde zdjęcie w Pobranych<small>Dotyczy nowych zdjęć z aparatu. Chrome może raz zapytać o zgodę na pobieranie wielu plików. Punkty i rzuty są tylko w kopii ZIP.</small></span></label>`:'';
+// Po otwarciu projektu: przypomnienie o kopii ZIP.
 const REMIND=20;
-function remind(){if(!P)return;if(paused())return askResume();if(auto())return;const n=phs.filter(f=>!f.del&&(f.at||f.t)>(P.copied||0)).length;if(n>=REMIND)toast(`Bez kopii zapasowej: ${plZ(n)}.`,()=>doBackup().catch(e=>toast('Błąd: '+(e?.message||e))),'Zrób kopię')}
+function remind(){if(!P||auto())return;const n=phs.filter(f=>!f.del&&(f.at||f.t)>(P.copied||0)).length;if(n>=REMIND)toast(`Bez kopii zapasowej: ${plZ(n)}.`,()=>doBackup().catch(e=>toast('Błąd: '+(e?.message||e))),'Zrób kopię')}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)sync()});
 
 /* ---------- eksport: nadruk i rzuty ---------- */
@@ -362,7 +349,7 @@ async function job(title,fn){const d=$('#prog');let stop=false,lock;$('#toast').
   finally{keepOn(false);d.onclose=d.oncancel=null;d.close();lock?.release().catch(()=>{})}}
 // Okno końcowe. Plik zapisuje się po dotknięciu przycisku, bo bez dotknięcia Chrome może zablokować pobieranie.
 function finish({title,lines,file,blob,saved}){return new Promise(ok=>{const d=$('#prog');let url;const zf=!phone&&file&&new File([blob],file,{type:'application/zip'}),canS=zf&&!!navigator.canShare?.({files:[zf]});
-  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz w folderze Pobrane</button>${canS?'<button class="b w" id="psh" style="margin-top:8px">Udostępnij, np. do OneDrive</button>':''}${phone?'<button class="b w" id="pu" style="margin-top:8px" hidden>Udostępnij, np. do OneDrive</button>':'showSaveFilePicker'in window?'<button class="b w" id="pw" style="margin-top:8px">Wybierz miejsce zapisu</button><p class="mut" style="margin-top:6px">Tu może pojawić się OneDrive, jeśli telefon na to pozwala.</p>':''}<button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
+  d.innerHTML=`<h2>${E(title)}</h2>${lines.filter(Boolean).map(t=>`<p>${E(t)}</p>`).join('')}${file?`<p style="font-size:14px"><b>${E(file)}</b>, ${MB(blob.size)}</p><button class="b y w" id="ps">Zapisz w folderze Pobrane</button>${canS?'<button class="b w" id="psh" style="margin-top:8px">Udostępnij, np. do OneDrive</button>':''}${phone?'<button class="b w" id="pu" style="margin-top:8px" hidden>Udostępnij, np. do OneDrive</button>':!mobile&&'showSaveFilePicker'in window?'<button class="b w" id="pw" style="margin-top:8px">Wybierz miejsce zapisu</button><p class="mut" style="margin-top:6px">Tu może pojawić się OneDrive, jeśli telefon na to pozwala.</p>':''}<button class="b w" id="px" style="margin-top:8px">Zamknij bez zapisu</button>`:'<button class="b y w" id="px">Zamknij</button>'}`;
   $('#px').onclick=()=>d.close();
   if(file&&phone)$('#ps').onclick=async()=>{const all=[$('#ps'),$('#px')];all.forEach(b=>b.disabled=true);d.oncancel=e=>e.preventDefault();keepOn(true);say('Zapisuję… Nie zamykaj aplikacji.');
     try{const r=await saveFile(ROOT+file,blob,{step:q=>say(`Zapisuję… ${Math.round(q*100)}%. Nie zamykaj aplikacji.`)});say(`Zapisano: Pobrane/${r.path}`);$('#ps').hidden=true;$('#px').textContent='Zamknij';const u=$('#pu');u.hidden=false;u.classList.add('y');u.onclick=()=>{try{share(r.uri)}catch(e){say('Nie udało się udostępnić: '+e.message)}};done1()}
@@ -449,9 +436,9 @@ function exHtml(){const x=U.x;if(!P.buildings.some(b=>b.id===x.b))x.b='';if(!P.i
 <h2>Zakres</h2><div class="sel one"><select id="xb" aria-label="Budynek">${opt([['','Wszystkie budynki'],...P.buildings.map(b=>[b.id,'Bud. '+b.n])],x.b)}</select><select id="xk" aria-label="Kondygnacja">${opt([['','Wszystkie kondygnacje'],...ks.map(k=>[k,'Kondygnacja '+lab(k)])],x.k)}</select><select id="xi" aria-label="Instalacja">${opt([['','Wszystkie instalacje'],...P.inst.map(i=>[i.id,i.n])],x.i)}</select></div>
 <h2>Zawartość</h2>${box('xcap',x.cap,'Nadruk opisu na zdjęciach','Miejsce, punkt, data i opis. Oryginał w aplikacji zostaje czysty.')}${box('xpdf',x.pdf,'Rzuty PDF z punktami','Żółty punkt ma zdjęcia, biały nie ma. Kopia rzutu, oryginał bez zmian.')}
 <p><b>${plZ(n)}</b>${n?`, ${MB(shots.reduce((q,o)=>q+o.f.size,0))}`:''}${x.pdf?`, rzuty PDF: ${plans.length}`:''}</p>
-<button class="b y w" data-a="exzip" ${none}>Zapisz jako ZIP</button>${phone||'showDirectoryPicker'in window?`<button class="b w" data-a="exdir" ${none} style="margin-top:10px">Zapisz do folderu</button>`:''}
+<button class="b y w" data-a="exzip" ${none}>Zapisz jako ZIP</button>${phone||!mobile&&'showDirectoryPicker'in window?`<button class="b w" data-a="exdir" ${none} style="margin-top:10px">Zapisz do folderu</button>`:''}
 ${folderHtml()}<h2>Kopia zapasowa</h2><p>Jeden plik ZIP z całym projektem. Przenieś go poza telefon. Projekt odtworzysz z niego na liście projektów.</p><p class="mut">${E(lastCopy())}</p><button class="b w" data-a="backup">Utwórz kopię ZIP</button></div>`}
-function exChange(t){const x=U.x;if(t.id==='xcam'){U.cam=t.checked;keepU();return}if(t.id==='xauto'){P.auto=t.checked;saveP().then(folderState);return}if(t.name==='lay')x.lay=+t.value;else if(t.id==='xcap')x.cap=t.checked;else if(t.id==='xpdf')x.pdf=t.checked;else if(t.id==='xb')x.b=t.value;else if(t.id==='xk')x.k=t.value;else if(t.id==='xi')x.i=t.value;else return;
+function exChange(t){const x=U.x;if(t.id==='xdl'){U.dl=t.checked;keepU();return}if(t.id==='xcam'){U.cam=t.checked;keepU();return}if(t.id==='xauto'){P.auto=t.checked;saveP().then(folderState);return}if(t.name==='lay')x.lay=+t.value;else if(t.id==='xcap')x.cap=t.checked;else if(t.id==='xpdf')x.pdf=t.checked;else if(t.id==='xb')x.b=t.value;else if(t.id==='xk')x.k=t.value;else if(t.id==='xi')x.i=t.value;else return;
   const id=t.id;draw();keepU();if(id)$('#'+id)?.focus();else $(`[name=lay][value="${x.lay}"]`)?.focus()}
 
 /* ---------- ekrany ---------- */
@@ -507,8 +494,7 @@ const act={
     if(await safe(()=>tx(['slots','points'],(a,b)=>{a.put(rec);b.put(p)}))){slots[s]=rec;pts.push(p);toast(`Punkt ${n3(p.no)} postawiony`)}refresh()},
   exzip(){return doExport(false)},exdir(){return doExport(true)},backup(){return doBackup()},restore(){const f=$('#zip');f.value='';f.click()},
   cam(){return inCam()?openCam():shoot('cam')},camoff(){closeCam()},camshot(){return camShot()},
-  async camlight(){const t=stream?.getVideoTracks()[0],b=$('#clight'),on=b.getAttribute('aria-pressed')!=='true';if(!t)return;await t.applyConstraints({advanced:[{torch:on}]});b.setAttribute('aria-pressed',on)},
-  pickdir(){return pickDir()},resumedir(){return resumeDir()},gal(){shoot('gal')},
+  async camlight(){const t=stream?.getVideoTracks()[0],b=$('#clight'),on=b.getAttribute('aria-pressed')!=='true';if(!t)return;await t.applyConstraints({advanced:[{torch:on}]});b.setAttribute('aria-pressed',on)},gal(){shoot('gal')},
   view(e){return view(phs.find(f=>f.id===e.dataset.id))},unview(){unview()},
   prev(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)-1])},next(){const l=shotsOf(pts.find(p=>p.id===seen1.point));return view(l[l.indexOf(seen1)+1])},
   async delf(){const f=seen1,p=pts.find(x=>x.id===f.point);unview();if(await safe(()=>setDel('photos',f,Date.now())))toast(`Zdjęcie ${n3(p.no)}-${f.no} jest w koszu`,()=>safe(()=>setDel('photos',f)).then(refresh));refresh()},
@@ -539,6 +525,6 @@ if(phone)window.wstecz=()=>{const d=$('#prog').open?$('#prog'):$('#dlg').open?$(
 /* ---------- start ---------- */
 try{await open();projects=(await get('projects',o=>o.getAll())).sort((a,b)=>a.t-b.t);
   try{U={...U,...JSON.parse(localStorage.getItem('zanikowe-ui')||'{}')}}catch{}
-  await loadDir();await sweep();if(U.pid)await load(U.pid);draw();remind();
+  await sweep();if(U.pid)await load(U.pid);draw();remind();
   if(phone)await fromCamera();else if(localStorage.getItem('zanikowe-aparat')){mark(null);toast('Telefon zamknął stronę w czasie robienia zdjęcia. Ostatnie zdjęcie się nie zapisało. Możesz użyć aparatu wbudowanego w aplikację.',...(U.cam?[]:[()=>{U.cam=true;keepU();toast('Od teraz zdjęcia robi aparat w aplikacji. Możesz to zmienić w zakładce Struktura.')},'Zmień aparat']))}
 }catch(e){console.error(e);$('#view').innerHTML=`<div class="pad"><h1>Nie można zapisać danych</h1><p>Ta przeglądarka blokuje pamięć strony (${E(e?.message||e)}). Otwórz adres w zwykłej karcie Chrome, nie w trybie incognito.</p></div>`}
